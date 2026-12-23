@@ -271,6 +271,20 @@ export class HeaderComponent {
           el("div", { className: "ch-tpl-item-desc", text: tpl.desc }),
         ])
       ),
+      el("button", {
+        className: "ch-tpl-item",
+        type: "button",
+        onClick: () => {
+          this.closeTemplateMenu();
+          actions.openNewNotebookModal();
+        },
+      }, [
+        el("div", { className: "ch-tpl-item-top" }, [
+          el("span", { className: "ch-tpl-item-label", text: "+ 新建思源笔记本" }),
+          el("span", { className: "ch-tpl-item-badge", text: "本子" }),
+        ]),
+        el("div", { className: "ch-tpl-item-desc", text: "创建独立笔记本，并可直接选定书脊配色与用途备注" }),
+      ]),
     ]);
     tplWrap.appendChild(
       el("button", {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.6.1
+
+- Add direct **`+ 新建本子` (Create New Notebook)** entry in `我的本子` banner, Overview `我的笔记本` header, and top bar `+ 新建 ▾` menu, with built-in book-spine color picker, optional subtitle, pin-to-top toggle, and optional starter document creation.
+- Replace dummy WeChat AppID placeholder string to avoid GitHub secret-scanning false positives.
+
 ## 2.6.0
 
 - **Personal Accounting Reimbursement & Grant Sync**: Mark expenses as reimbursable (`自费 / 可报销 / 报销中 / 已报销`), track invoice readiness (`有票 ✓ / 待开票`), auto-detect reimbursement keywords & `公务卡` in AI/NLP and CSV bill imports, view cross-month pending reimbursements, export SiYuan reimbursement checklists, and one-click transfer expenses into Research Grants with bidirectional status sync.

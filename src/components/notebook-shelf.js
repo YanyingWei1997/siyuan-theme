@@ -89,6 +89,13 @@ export class NotebookShelfComponent {
                 onClick: () => actions.openNotebookWorkspace(ordered[0], { showHidden: true }),
               })
             : null,
+          el("button", {
+            className: "ch-mini-text-btn",
+            type: "button",
+            title: "新建一个思源原生笔记本",
+            text: "+ 新建本子",
+            onClick: () => actions.openNewNotebookModal(),
+          }),
           ordered.length
             ? el("button", {
                 className: "ch-mini-text-btn is-accent",

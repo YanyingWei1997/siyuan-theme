@@ -1419,6 +1419,136 @@ export class ModalManager {
     });
   }
 
+  /* 8.7 Create New SiYuan Notebook Modal (name + palette + subtitle + optional starter doc) */
+  openNewNotebookModal() {
+    const { store, bridge, actions } = this.ctx;
+    const draft = {
+      name: "",
+      subtitle: "",
+      palette: NOTEBOOK_PALETTES[0].key,
+      pinned: false,
+      firstDocTitle: "",
+    };
+    let nameInput;
+    let busy = false;
+
+    const create = async () => {
+      if (busy) return;
+      const cleanName = draft.name.trim();
+      if (!cleanName) {
+        bridge.notify("请输入新笔记本名称", true);
+        nameInput?.focus();
+        return;
+      }
+      const existing = await bridge.lsNotebooks();
+      if (existing.some((n) => String(n.name || "").trim().toLowerCase() === cleanName.toLowerCase())) {
+        bridge.notify(`已存在同名本子「${cleanName}」，请换一个名称`, true);
+        nameInput?.focus();
+        return;
+      }
+      busy = true;
+      try {
+        const created = await bridge.createNotebook(cleanName, { reuseExisting: false });
+        if (!created?.id) return;
+        store.updateNotebookMeta(created.id, {
+          palette: draft.palette,
+          subtitle: draft.subtitle.trim(),
+          pinned: Boolean(draft.pinned),
+          hidden: false,
+        });
+        if (draft.firstDocTitle.trim()) {
+          await bridge.createDoc(created.id, draft.firstDocTitle.trim(), "", { openAfter: false });
+        }
+        this.close();
+        await actions.refreshSiYuanData();
+        if (store.state.activeWorkspaceTab === "notebooks") {
+          actions.openNotebookWorkspace(created, { hpath: "" });
+        }
+        bridge.notify(`已新建思源笔记本「${created.name}」✓`);
+      } finally {
+        busy = false;
+      }
+    };
+
+    const paint = (body) => {
+      body.innerHTML = "";
+      nameInput = el("input", {
+        className: "ch-input is-lg",
+        type: "text",
+        placeholder: "例如：研究方法、课题申报、读书笔记...",
+        value: draft.name,
+        onInput: (e) => { draft.name = e.target.value; },
+        onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) create(); },
+      });
+      body.appendChild(el("div", { className: "ch-field" }, [el("label", { text: "新本子名称" }), nameInput]));
+      body.appendChild(
+        el("div", { className: "ch-field" }, [
+          el("label", { text: "一句话用途备注（可选，显示在标题下方）" }),
+          el("input", {
+            className: "ch-input",
+            type: "text",
+            placeholder: "例如：放本学期备课资料与实操案例...",
+            value: draft.subtitle,
+            onInput: (e) => { draft.subtitle = e.target.value; },
+            onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) create(); },
+          }),
+        ])
+      );
+      body.appendChild(
+        el("div", { className: "ch-field" }, [
+          el("label", { text: "选择书脊与封面配色" }),
+          el("div", { className: "ch-nb-palette-grid" }, NOTEBOOK_PALETTES.map((p) =>
+            el("button", {
+              className: `ch-nb-pal-chip ${draft.palette === p.key ? "is-active" : ""}`,
+              type: "button",
+              onClick: () => { draft.palette = p.key; paint(body); },
+            }, [
+              el("span", { className: "ch-nb-pal-swatch", style: { background: p.spine } }),
+              el("span", { text: p.label }),
+            ])
+          )),
+        ])
+      );
+      body.appendChild(
+        el("div", { className: "ch-field" }, [
+          el("label", { text: "同时新建首篇笔记（可选，留空则建空白本子）" }),
+          el("input", {
+            className: "ch-input",
+            type: "text",
+            placeholder: "例如：目录与索引（可留空）",
+            value: draft.firstDocTitle,
+            onInput: (e) => { draft.firstDocTitle = e.target.value; },
+            onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) create(); },
+          }),
+        ])
+      );
+      body.appendChild(
+        el("label", { className: "ch-switch-row" }, [
+          el("span", { text: "创建后置顶排到书架最前" }),
+          el("input", { type: "checkbox", checked: draft.pinned, onChange: (e) => { draft.pinned = e.target.checked; } }),
+        ])
+      );
+    };
+
+    this.open({
+      title: "新建思源笔记本",
+      width: 480,
+      bodyBuilder: paint,
+      footerBuilder: (foot) => {
+        foot.appendChild(el("button", { className: "ch-btn", type: "button", text: "取消", onClick: () => this.close() }));
+        foot.appendChild(
+          el("button", {
+            className: "ch-btn is-primary",
+            type: "button",
+            text: "立即创建本子",
+            onClick: create,
+          })
+        );
+      },
+    });
+    setTimeout(() => nameInput?.focus(), 40);
+  }
+
   /* 9. New SiYuan Document Modal (supports creating directly inside a chosen folder path!) */
   openNewDocModal(initialTitle = "", presetNotebookId = "", presetSubDir = "") {
     const { store, bridge, notebooks } = this.ctx;

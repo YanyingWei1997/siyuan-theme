@@ -147,6 +147,14 @@ export class NotebookWorkspaceComponent {
       container.appendChild(
         el("section", { className: "ch-card ch-module-card" }, [
           el("div", { className: "ch-card-empty", text: "当前未检测到已打开的思源笔记本" }),
+          el("div", { style: { display: "flex", justifyContent: "center", paddingBottom: "14px" } }, [
+            el("button", {
+              className: "ch-gantt-btn is-primary",
+              type: "button",
+              text: "+ 新建第一个本子",
+              onClick: () => this.ctx.actions.openNewNotebookModal(),
+            }),
+          ]),
         ])
       );
       return;
@@ -260,6 +268,13 @@ export class NotebookWorkspaceComponent {
             type: "button",
             text: "定制封面",
             onClick: () => actions.openNotebookCustomizeModal(activeNb),
+          }),
+          el("button", {
+            className: "ch-gantt-btn",
+            type: "button",
+            title: "新建一个思源原生笔记本，并可同步设置配色与副标题",
+            text: "+ 新建本子",
+            onClick: () => actions.openNewNotebookModal(),
           }),
           el("button", {
             className: "ch-gantt-btn is-primary",

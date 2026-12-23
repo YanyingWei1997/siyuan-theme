@@ -127,6 +127,7 @@ export class CarrotHomeWorkbench {
       },
       openNotebookModal: (nb, opts) => self.ctx.actions.openNotebookWorkspace(nb, opts),
       openNotebookCustomizeModal: (nb) => self.modals.openNotebookCustomizeModal(nb),
+      openNewNotebookModal: () => self.modals.openNewNotebookModal(),
       openNewDocModal: (title, notebookId, subDir) => self.modals.openNewDocModal(title, notebookId, subDir),
       openSceneTemplateModal: (tplKey) => self.modals.openSceneTemplateModal(tplKey),
       openMilestoneModal: (ms) => self.modals.openMilestoneModal(ms),
