@@ -4440,7 +4440,7 @@ export class ModalManager {
             el("input", {
               className: "ch-input",
               type: "text",
-              placeholder: "例如：wx1234567890abcdef",
+              placeholder: "请输入微信公众号 18 位 AppID（以 wx 开头）",
               value: draft.appId,
               onInput: (e) => { draft.appId = e.target.value.trim(); },
             }),
