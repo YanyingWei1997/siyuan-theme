@@ -1,0 +1,16 @@
+{
+  "name": "siyuan-plugin-carrot-home",
+  "version": "2.6.0",
+  "description": "An all-in-one SiYuan Note workbench homepage for academic research, notebook organization, personal accounting with reimbursement sync, grant compliance, proposal writing, and content creation.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/YanyingWei1997/siyuan-theme.git"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "deploy": "node scripts/build.mjs --deploy",
+    "pack": "node scripts/build.mjs && python3 scripts/pack-bazaar.py",
+    "test": "node --test tests/*.test.mjs"
+  }
+}

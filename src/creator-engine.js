@@ -1,0 +1,2305 @@
+/* Creator Studio Engine — Zero-Dependency WeChat & Xiaohongshu Publishing Pipeline
+   - Direct SiYuan Markdown cleanup & smart card pagination (max 18 cards, varied editorial layouts)
+   - True 1080x1440 (3:4 Xiaohongshu) & 1800x766 / 1080x1080 (WeChat Cover) Retina Canvas PNG renderer
+   - 100% Inline-Styled WeChat Official Account Rich-Text HTML renderer (with automatic footnote links)
+   - Zero-dependency pure-JS standard ZIP (STORE + CRC32) packer for 1-click multi-card batch download */
+
+export const CREATOR_THEMES = {
+  "404-editorial": {
+    key: "404-editorial",
+    label: "404NotBoring 极简白",
+    desc: "纯粹白底 #FFFFFF + 深海藏青 #1C314A + 暖铜金 #B57628（1:1 还原你的公众号与贴图风格）",
+    isDark: false,
+    editorialMinimal: true,
+    noGrid: true,
+    bg: "#FFFFFF",
+    bgAlt: "#F5F7FA",
+    surface: "#FDF4E6",
+    darkBg: "#16212E",
+    darkInk: "#F6F4EE",
+    ink: "#1C314A",
+    bodyInk: "#2C3540",
+    muted: "#7A8694",
+    accent: "#065279",
+    gold: "#B57628",
+    red: "#C84B4B",
+    rule: "#EAECEF",
+    coverBorder: "#B57628",
+    gridLine: "transparent",
+    pillBg: "#FDF4E6",
+    pillInk: "#9B6E23",
+    quoteBg: "#FDF4E6",
+    wxBg: "#ffffff",
+    wxAccent: "#065279",
+    wxHighlight: "#fbc024",
+    wxTint: "#f7f5f2",
+  },
+  "ying-brand": {
+    key: "ying-brand",
+    label: "暖米靛蓝",
+    desc: "暖米纸面 #F6E4C8 + 深靛蓝 #065279 + 琥珀金 #FBC024",
+    isDark: false,
+    noGrid: true,
+    bg: "#F6E4C8",
+    bgAlt: "#FFF6E5",
+    surface: "#FFFDF7",
+    darkBg: "#090304",
+    darkInk: "#F6E4C8",
+    ink: "#065279",
+    bodyInk: "#153D52",
+    muted: "#5A6F79",
+    accent: "#065279",
+    gold: "#FBC024",
+    red: "#E84A5F",
+    rule: "rgba(6, 82, 121, 0.22)",
+    coverBorder: "#FBC024",
+    gridLine: "rgba(6, 82, 121, 0.055)",
+    pillBg: "#065279",
+    pillInk: "#F6E4C8",
+    quoteBg: "#FFF8EA",
+    wxBg: "#fffdf8",
+    wxAccent: "#065279",
+    wxHighlight: "#fbc024",
+    wxTint: "#f7eedc",
+  },
+  "kami-paper": {
+    key: "kami-paper",
+    label: "Flexoki 暖石松青",
+    desc: "暖棉纸 #FAF9F5 + 炭墨 #1C1B18 + 松烟青 #2F5D50",
+    isDark: false,
+    noGrid: true,
+    bg: "#FAF9F5",
+    bgAlt: "#F2EFE8",
+    surface: "#FFFFFF",
+    darkBg: "#1C1B18",
+    darkInk: "#F3F1EA",
+    ink: "#1C1B18",
+    bodyInk: "#36342F",
+    muted: "#706D65",
+    accent: "#2F5D50",
+    gold: "#B88A3B",
+    red: "#A93F3F",
+    rule: "rgba(28, 27, 24, 0.14)",
+    coverBorder: "#2F5D50",
+    gridLine: "rgba(28, 27, 24, 0.038)",
+    pillBg: "#2F5D50",
+    pillInk: "#FAF9F5",
+    quoteBg: "#F2EFE8",
+    wxBg: "#faf9f5",
+    wxAccent: "#2f5d50",
+    wxHighlight: "#b88a3b",
+    wxTint: "#f2efe8",
+  },
+  "warm-oat": {
+    key: "warm-oat",
+    label: "燕麦拿铁画册",
+    desc: "燕麦奶咖 #F5EFE6 + 浓缩棕 #382B24 + 焦糖铜 #9E6334",
+    isDark: false,
+    noGrid: true,
+    bg: "#F5EFE6",
+    bgAlt: "#EFE6D8",
+    surface: "#FFFDF9",
+    darkBg: "#261E19",
+    darkInk: "#F5EFE6",
+    ink: "#382B24",
+    bodyInk: "#4E3E35",
+    muted: "#847267",
+    accent: "#9E6334",
+    gold: "#C98B4B",
+    red: "#B54944",
+    rule: "rgba(56, 43, 36, 0.16)",
+    coverBorder: "#9E6334",
+    gridLine: "rgba(56, 43, 36, 0.04)",
+    pillBg: "#382B24",
+    pillInk: "#F5EFE6",
+    quoteBg: "#F0E7D8",
+    wxBg: "#fffdf9",
+    wxAccent: "#8b5429",
+    wxHighlight: "#c98b4b",
+    wxTint: "#f5efe6",
+  },
+  "morandi-sage": {
+    key: "morandi-sage",
+    label: "莫兰迪烟青",
+    desc: "薄雾灰绿 #EDF2EE + 深松墨 #1E322B + 雾松绿 #4A7563",
+    isDark: false,
+    noGrid: true,
+    bg: "#EDF2EE",
+    bgAlt: "#E3ECE6",
+    surface: "#FBFDFB",
+    darkBg: "#192621",
+    darkInk: "#EDF2EE",
+    ink: "#1E322B",
+    bodyInk: "#344C43",
+    muted: "#647B71",
+    accent: "#4A7563",
+    gold: "#B8934A",
+    red: "#B04E52",
+    rule: "rgba(30, 50, 43, 0.16)",
+    coverBorder: "#4A7563",
+    gridLine: "rgba(30, 50, 43, 0.04)",
+    pillBg: "#34594B",
+    pillInk: "#F4F8F5",
+    quoteBg: "#E6EFE9",
+    wxBg: "#fbfdfb",
+    wxAccent: "#34594b",
+    wxHighlight: "#b8934a",
+    wxTint: "#edf2ee",
+  },
+  "swiss-minimal": {
+    key: "swiss-minimal",
+    label: "瑞士极简白蓝",
+    desc: "纯粹雪白 #FFFFFF + 炭黑 #141414 + 克莱因蓝 #1D4ED8",
+    isDark: false,
+    noGrid: true,
+    bg: "#FFFFFF",
+    bgAlt: "#F4F6FA",
+    surface: "#F9FAFB",
+    darkBg: "#111827",
+    darkInk: "#F9FAFB",
+    ink: "#111827",
+    bodyInk: "#374151",
+    muted: "#6B7280",
+    accent: "#1D4ED8",
+    gold: "#1D4ED8",
+    red: "#DC2626",
+    rule: "rgba(17, 24, 39, 0.13)",
+    coverBorder: "#1D4ED8",
+    gridLine: "rgba(17, 24, 39, 0.038)",
+    pillBg: "#1D4ED8",
+    pillInk: "#FFFFFF",
+    quoteBg: "#EFF4FF",
+    wxBg: "#ffffff",
+    wxAccent: "#1d4ed8",
+    wxHighlight: "#3b82f6",
+    wxTint: "#eff4ff",
+  },
+  "terracotta-rose": {
+    key: "terracotta-rose",
+    label: "豆沙陶土杂志",
+    desc: "暖杏陶纸 #F9F1EC + 深栗褐 #3B2323 + 干枯玫瑰 #A44A4C",
+    isDark: false,
+    noGrid: true,
+    bg: "#F9F1EC",
+    bgAlt: "#F3E5DF",
+    surface: "#FFFDFB",
+    darkBg: "#2B1B1B",
+    darkInk: "#F9F1EC",
+    ink: "#3B2323",
+    bodyInk: "#573939",
+    muted: "#8A6D6D",
+    accent: "#A44A4C",
+    gold: "#C88A56",
+    red: "#B83B3E",
+    rule: "rgba(59, 35, 35, 0.16)",
+    coverBorder: "#A44A4C",
+    gridLine: "rgba(59, 35, 35, 0.04)",
+    pillBg: "#8F3D40",
+    pillInk: "#FFF9F6",
+    quoteBg: "#F5E9E4",
+    wxBg: "#fffdfb",
+    wxAccent: "#8f3d40",
+    wxHighlight: "#c88a56",
+    wxTint: "#f9f1ec",
+  },
+  "dark-scholar": {
+    key: "dark-scholar",
+    label: "深炭学术黑板",
+    desc: "深炭黑板 #14181F + 暖象牙白 + 琥珀金点亮",
+    isDark: true,
+    bg: "#14181F",
+    bgAlt: "#1B222C",
+    surface: "#1E2530",
+    darkBg: "#0C0F14",
+    darkInk: "#F4EFE4",
+    ink: "#F4EFE4",
+    bodyInk: "#D8D4C9",
+    muted: "#95A1B0",
+    accent: "#FBC024",
+    gold: "#FBC024",
+    red: "#F26B7A",
+    rule: "rgba(244, 239, 228, 0.16)",
+    coverBorder: "#FBC024",
+    gridLine: "rgba(255, 255, 255, 0.04)",
+    pillBg: "#FBC024",
+    pillInk: "#14181F",
+    quoteBg: "#1E2633",
+    wxBg: "#ffffff",
+    wxAccent: "#1f3d56",
+    wxHighlight: "#e6a817",
+    wxTint: "#f1f4f7",
+  },
+  "midnight-ink": {
+    key: "midnight-ink",
+    label: "午夜靛蓝研报",
+    desc: "深海靛黑 #0F1D2C + 冰白文字 + 冰青点缀 #52B2BF",
+    isDark: true,
+    bg: "#0F1D2C",
+    bgAlt: "#16293D",
+    surface: "#1A2E44",
+    darkBg: "#0A141F",
+    darkInk: "#EDF3F7",
+    ink: "#EDF3F7",
+    bodyInk: "#CBD8E3",
+    muted: "#87A1B8",
+    accent: "#52B2BF",
+    gold: "#52B2BF",
+    red: "#EE727A",
+    rule: "rgba(237, 243, 247, 0.16)",
+    coverBorder: "#52B2BF",
+    gridLine: "rgba(255, 255, 255, 0.04)",
+    pillBg: "#52B2BF",
+    pillInk: "#0A141F",
+    quoteBg: "#172A3E",
+    wxBg: "#ffffff",
+    wxAccent: "#163b56",
+    wxHighlight: "#52b2bf",
+    wxTint: "#edf4f7",
+  },
+};
+
+export const XHS_LAYOUT_OPTIONS = [
+  { key: "points", label: "要点卡片" },
+  { key: "steps", label: "大号步骤" },
+  { key: "table", label: "数据表格" },
+  { key: "keynote", label: "手绘批注" },
+  { key: "dark", label: "深色强调" },
+  { key: "quote", label: "金句洞察" },
+  { key: "compare", label: "对照清单" },
+];
+
+export function cleanSiYuanMarkdown(raw = "") {
+  let txt = String(raw || "").replace(/\r\n/g, "\n");
+  // Strip YAML frontmatter if present
+  txt = txt.replace(/^---\n[\s\S]*?\n---\n+/, "");
+  // Strip SiYuan block IAL lines or trailing IAL attributes {: id="..." ...}
+  txt = txt.replace(/^\s*\{:[^}\n]+\}\s*$/gm, "");
+  txt = txt.replace(/\s*\{:[^}\n]*id="[^"]+"[^}\n]*\}/g, "");
+  // Convert SiYuan block refs ((id "Title")) -> Title
+  txt = txt.replace(/\(\([0-9a-zA-Z-]{10,}\s+["']([^"']+)["']\)\)/g, "$1");
+  // Strip zero-width spaces
+  txt = txt.replace(/\u200B/g, "");
+  return txt.trim();
+}
+
+function stripInlineMdForCanvas(str = "") {
+  return String(str || "")
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/==([^=]+)==/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/^>\s*/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function plainTitleFromBracketed(str = "") {
+  return stripInlineMdForCanvas(str)
+    .replace(/【([^】]+)】\s*([：:])?/g, (_, kw, colon) => `${kw}${colon || "："}`)
+    .replace(/[：:]\s*$/, "")
+    .trim();
+}
+
+function pickCoverHighlight(title = "") {
+  const clean = stripInlineMdForCanvas(title).replace(/^#\s*/, "").trim();
+  if (!clean) return { main: "把复杂问题讲透", highlight: "干货笔记" };
+  // Respect explicit 【...】 marker
+  const explicit = clean.match(/【([^】]+)】/);
+  if (explicit) {
+    return { main: clean, highlight: explicit[1] };
+  }
+  // If colon/dash exists, highlight the punchier front or back phrase
+  const sep = clean.match(/^(.{2,14})[：:｜|—-]\s*(.+)$/);
+  if (sep) {
+    return { main: `【${sep[1].trim()}】${sep[2].trim()}`, highlight: sep[1].trim() };
+  }
+  return { main: clean, highlight: "" };
+}
+
+function inferHashtags(title = "", md = "") {
+  const hay = `${title} ${md}`.toLowerCase();
+  const tags = [];
+  const rules = [
+    [/python|pandas|代码|编程|工作流/, ["#Python学习", "#数据分析", "#效率工具"]],
+    [/ai|大模型|claude|gpt|prompt|skill|mcp|智能体/, ["#AI实战", "#AI工具", "#效率提升"]],
+    [/论文|实证|did|中介效应|调节效应|回归|计量|期刊|学术|博士|申博/, ["#论文写作", "#学术干货", "#计量经济学", "#科研日常"]],
+    [/基金|经费|课题|报销|社科|教改/, ["#科研项目管理", "#高校教师日常"]],
+    [/金融|银行|经济|碳排放|通道|贸易/, ["#金融科技", "#经济学研究"]],
+    [/教学|课程|期末|作业|讲义|学生/, ["#高校教学", "#备课日常"]],
+  ];
+  for (const [re, list] of rules) {
+    if (re.test(hay)) tags.push(...list);
+  }
+  tags.push("#思源笔记", "#知识管理", "#干货分享");
+  return [...new Set(tags)].slice(0, 7);
+}
+
+function isTableSeparatorLine(line = "") {
+  const t = String(line || "").trim();
+  return t.includes("|") && /^\|?[\s:-]+(\|[\s:-]+)+\|?$/.test(t);
+}
+
+function splitTableRowCells(line = "") {
+  return String(line || "")
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((c) => stripInlineMdForCanvas(c));
+}
+
+export function parsePipeTextToTable(pipeText = "") {
+  const rawLines = String(pipeText || "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !isTableSeparatorLine(l));
+  if (!rawLines.length) return { headers: [], rows: [] };
+  const headers = splitTableRowCells(rawLines[0]);
+  const colLen = Math.max(1, headers.length);
+  const rows = rawLines.slice(1).map((ln) => {
+    const cells = splitTableRowCells(ln);
+    while (cells.length < colLen) cells.push("");
+    return cells.slice(0, colLen);
+  });
+  return { headers, rows };
+}
+
+export function tableDataToPipeText(tableData) {
+  if (!tableData || !Array.isArray(tableData.headers) || !tableData.headers.length) return "";
+  const lines = [tableData.headers.join(" | ")];
+  (tableData.rows || []).forEach((r) => lines.push((r || []).join(" | ")));
+  return lines.join("\n");
+}
+
+function parseTableAt(lines, startIdx) {
+  if (startIdx + 1 >= lines.length) return null;
+  const headerLine = (lines[startIdx] || "").trim();
+  const sepLine = (lines[startIdx + 1] || "").trim();
+  if (!headerLine.includes("|") || !isTableSeparatorLine(sepLine)) return null;
+
+  const headers = splitTableRowCells(headerLine);
+  if (headers.length < 2) return null;
+
+  const rows = [];
+  let idx = startIdx + 2;
+  while (idx < lines.length) {
+    const cur = (lines[idx] || "").trim();
+    if (!cur || !cur.includes("|") || /^#{1,6}\s/.test(cur)) break;
+    if (!isTableSeparatorLine(cur)) {
+      const cells = splitTableRowCells(cur);
+      while (cells.length < headers.length) cells.push("");
+      rows.push(cells.slice(0, headers.length));
+    }
+    idx++;
+  }
+  return { tableData: { headers, rows }, nextIdx: idx };
+}
+
+export function parseMarkdownToXhsDeck(docTitle = "", rawMarkdown = "", { authorName = "创作者", authorBio = "教学 · 科研 · AI 效率方法论" } = {}) {
+  const md = cleanSiYuanMarkdown(rawMarkdown);
+  const lines = md.split("\n");
+
+  // Extract H1 if title wasn't provided
+  let title = (docTitle || "").trim();
+  const bodyLines = [];
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    if (!title && /^#\s+(.+)/.test(ln)) {
+      title = ln.replace(/^#\s+/, "").trim();
+      continue;
+    }
+    if (i === 0 && /^#\s+(.+)/.test(ln) && stripInlineMdForCanvas(ln.replace(/^#\s+/, "")) === stripInlineMdForCanvas(title)) {
+      continue;
+    }
+    bodyLines.push(ln);
+  }
+  if (!title) title = "一篇值得收藏的方法论笔记";
+
+  const bodyText = bodyLines.join("\n").trim();
+
+  // Check for explicit manual horizontal rule separators (---)
+  const hasManualSplits = /\n\s*---+\s*\n/.test(bodyText);
+  const rawChunks = [];
+
+  const pushTableChunks = (heading, tableData, quoteText = "") => {
+    const maxRowsPerCard = 6;
+    const allRows = tableData.rows || [];
+    if (allRows.length <= maxRowsPerCard) {
+      rawChunks.push({ heading: heading || "数据与方案对比", bullets: [], quoteText, tableData });
+      return;
+    }
+    for (let r = 0; r < allRows.length; r += maxRowsPerCard) {
+      const slice = allRows.slice(r, r + maxRowsPerCard);
+      const suffix = r === 0 ? "" : `（续 ${Math.floor(r / maxRowsPerCard) + 1}）`;
+      rawChunks.push({
+        heading: `${heading || "数据与方案对比"}${suffix}`,
+        bullets: [],
+        quoteText: r + maxRowsPerCard >= allRows.length ? quoteText : "",
+        tableData: { headers: tableData.headers, rows: slice },
+      });
+    }
+  };
+
+  if (hasManualSplits) {
+    const segs = bodyText.split(/\n\s*---+\s*\n/).map((s) => s.trim()).filter(Boolean);
+    segs.forEach((seg, idx) => {
+      const segLines = seg.split("\n");
+      let heading = `要点 ${idx + 1}`;
+      const bullets = [];
+      let quoteText = "";
+      let foundTable = null;
+      for (let li = 0; li < segLines.length; li++) {
+        const l = segLines[li].trim();
+        if (!l) continue;
+        const tbl = parseTableAt(segLines, li);
+        if (tbl) {
+          foundTable = tbl.tableData;
+          li = tbl.nextIdx - 1;
+          continue;
+        }
+        if (/^#{1,4}\s+/.test(l) && heading === `要点 ${idx + 1}`) {
+          heading = stripInlineMdForCanvas(l.replace(/^#{1,4}\s+/, ""));
+        } else if (/^>\s*/.test(l)) {
+          quoteText += (quoteText ? " " : "") + stripInlineMdForCanvas(l);
+        } else if (/^([-*+]|\d+\.)\s+/.test(l)) {
+          const t = stripInlineMdForCanvas(l.replace(/^([-*+]|\d+\.)\s+/, ""));
+          if (t) bullets.push(t);
+        } else if (!/^```/.test(l)) {
+          const t = stripInlineMdForCanvas(l);
+          if (t) bullets.push(t);
+        }
+      }
+      if (foundTable) pushTableChunks(heading, foundTable, quoteText || bullets[0] || "");
+      else rawChunks.push({ heading, bullets, quoteText, tableData: null });
+    });
+  } else {
+    // Auto-slice by headings (H2/H3), tables, and density (max ~4 concise points per card)
+    let cur = { heading: "", bullets: [], quoteText: "", tableData: null };
+    let inCode = false;
+    const flush = () => {
+      if (cur.heading || cur.bullets.length || cur.quoteText || cur.tableData) {
+        rawChunks.push({ ...cur, bullets: [...cur.bullets] });
+      }
+      cur = { heading: "", bullets: [], quoteText: "", tableData: null };
+    };
+
+    for (let li = 0; li < bodyLines.length; li++) {
+      const l = bodyLines[li].trim();
+      if (/^```/.test(l)) {
+        inCode = !inCode;
+        continue;
+      }
+      if (inCode || !l) continue;
+
+      // Detect Markdown Table natively -> dedicated Table Card!
+      const tbl = parseTableAt(bodyLines, li);
+      if (tbl) {
+        const tblHeading = cur.heading || "对比一览表";
+        const tblQuote = cur.bullets.length ? "" : cur.quoteText;
+        if (cur.bullets.length) {
+          flush();
+        } else {
+          cur = { heading: "", bullets: [], quoteText: "", tableData: null };
+        }
+        pushTableChunks(tblHeading, tbl.tableData, tblQuote);
+        li = tbl.nextIdx - 1;
+        continue;
+      }
+
+      if (/^#{1,3}\s+/.test(l)) {
+        flush();
+        cur.heading = stripInlineMdForCanvas(l.replace(/^#{1,3}\s+/, ""));
+        continue;
+      }
+      if (/^>\s*/.test(l)) {
+        const qt = stripInlineMdForCanvas(l);
+        if (qt) cur.quoteText = cur.quoteText ? `${cur.quoteText} ${qt}` : qt;
+        continue;
+      }
+      const cleaned = stripInlineMdForCanvas(l.replace(/^([-*+]|\d+\.)\s+/, ""));
+      if (!cleaned) continue;
+
+      // Split overly long paragraph cleanly by sentences if > 110 chars
+      if (cleaned.length > 115) {
+        const sents = cleaned.split(/(?<=[。！？；])/).map((x) => x.trim()).filter(Boolean);
+        let buf = "";
+        for (const s of sents) {
+          if ((buf + s).length > 88 && buf) {
+            cur.bullets.push(buf);
+            buf = s;
+          } else {
+            buf += s;
+          }
+        }
+        if (buf) cur.bullets.push(buf);
+      } else {
+        cur.bullets.push(cleaned);
+      }
+
+      if (cur.bullets.length >= 4) {
+        const prevHeading = cur.heading;
+        flush();
+        cur.heading = prevHeading ? `${prevHeading}（续）` : "";
+      }
+    }
+    flush();
+  }
+
+  // Enforce Xiaohongshu card budget (1 cover + up to 15 content + 1 outro <= 18)
+  const contentChunks = rawChunks.slice(0, 15);
+  if (!contentChunks.length) {
+    contentChunks.push({
+      heading: "核心要点提炼",
+      bullets: ["在左侧选择思源笔记或粘贴正文，即可自动拆分生成 1080×1440 小红书贴图卡片。"],
+      quoteText: "支持手动输入 --- 分页，或点「AI 一键改写」生成高点击标题与干货页。",
+    });
+  }
+
+  // Pick subtitle from first quote or first bullet (cleanly trimmed at natural clause)
+  const firstPreview = contentChunks[0]?.quoteText || contentChunks[0]?.bullets?.[0] || "一篇能直接照着做的实战拆解";
+  const coverSubtitle = firstPreview.length > 36 ? `${firstPreview.slice(0, 34).replace(/[，、：:]$/, "")}…` : firstPreview;
+  const coverInfo = pickCoverHighlight(title);
+
+  // Alternate editorial layouts so consecutive cards stay visually varied
+  const layoutCycle = ["steps", "points", "dark", "compare", "quote"];
+  const cards = [
+    {
+      id: "card-cover",
+      type: "cover",
+      layout: "cover",
+      badge: "笔记卡片",
+      heading: coverInfo.main,
+      subtitle: coverSubtitle,
+      bullets: [],
+      takeaway: "",
+    },
+  ];
+
+  contentChunks.forEach((chunk, idx) => {
+    let layout = layoutCycle[idx % layoutCycle.length];
+    if (chunk.tableData && chunk.tableData.headers?.length >= 2) layout = "table";
+    else if (chunk.quoteText && chunk.bullets.length <= 1) layout = "quote";
+    else if (chunk.bullets.length >= 3 && layout === "quote") layout = "points";
+
+    cards.push({
+      id: `card-${idx + 1}`,
+      type: "content",
+      layout,
+      badge: `PART ${String(idx + 1).padStart(2, "0")}`,
+      heading: chunk.heading || `核心拆解 ${idx + 1}`,
+      subtitle: "",
+      bullets: (chunk.bullets || []).slice(0, 5),
+      tableData: chunk.tableData || null,
+      takeaway: chunk.quoteText || "",
+    });
+  });
+
+  const outroQuote =
+    contentChunks[contentChunks.length - 1]?.quoteText ||
+    "把每一次研究与教学沉淀下来，复利会替你说话。";
+
+  cards.push({
+    id: "card-outro",
+    type: "outro",
+    layout: "outro",
+    badge: "总结与关注",
+    heading: outroQuote,
+    subtitle: `关注 ${authorName} · ${authorBio}`,
+    bullets: [],
+    takeaway: "觉得有帮助欢迎点赞收藏，评论区交流你的做法",
+  });
+
+  const hashtags = inferHashtags(title, md);
+  const captionLines = [
+    `✨ ${stripInlineMdForCanvas(title)}`,
+    ``,
+    coverSubtitle,
+    ``,
+    ...contentChunks.slice(0, 4).map((c, i) => `${i + 1}️⃣ ${c.heading || c.bullets[0]?.slice(0, 24) || ""}`),
+    ``,
+    `📌 完整要点都整理在滑动卡片里了，建议先收藏慢慢看～`,
+    ``,
+    hashtags.join(" "),
+  ];
+
+  return {
+    title: stripInlineMdForCanvas(title),
+    coverSubtitle,
+    cards,
+    xhsCaption: captionLines.join("\n"),
+    hashtags,
+  };
+}
+
+/* ==========================================================================
+   Retina Canvas Typography & Geometry Helpers (100% Offline, Crisp CJK)
+   ========================================================================== */
+
+function roundRectPath(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+
+function wrapMixedText(ctx, text, maxWidth, maxLines = 10) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  const lines = [];
+  let line = "";
+
+  // Tokenize keeping English words intact while splitting CJK chars individually
+  const tokens = clean.match(/[A-Za-z0-9._%+-]+|\s+|./gu) || [];
+  for (const tok of tokens) {
+    if (!line && /^\s+$/.test(tok)) continue;
+    const test = line + tok;
+    if (ctx.measureText(test).width <= maxWidth) {
+      line = test;
+    } else {
+      if (line) {
+        lines.push(line.trimEnd());
+        if (lines.length >= maxLines) break;
+      }
+      if (ctx.measureText(tok).width > maxWidth) {
+        // Hard break very long single Latin token
+        let part = "";
+        for (const ch of tok) {
+          if (ctx.measureText(part + ch).width > maxWidth && part) {
+            lines.push(part);
+            if (lines.length >= maxLines) break;
+            part = ch;
+          } else {
+            part += ch;
+          }
+        }
+        line = part;
+      } else {
+        line = tok.trimStart();
+      }
+    }
+  }
+  if (line && lines.length < maxLines) {
+    lines.push(line.trimEnd());
+  } else if (line && lines.length === maxLines) {
+    const last = lines[maxLines - 1];
+    if (last && !last.endsWith("…")) {
+      lines[maxLines - 1] = `${last.slice(0, Math.max(1, last.length - 1))}…`;
+    }
+  }
+  return lines;
+}
+
+function drawSignatureBadge(ctx, x, y, { theme, authorName = "创作者", authorBio = "", avatarImg = null, isDark = false }) {
+  const avatarR = 44;
+  const cx = x + avatarR;
+  const cy = y + avatarR;
+
+  ctx.save();
+  // Outer ring matching YING brand DNA (cream sticker rim + gold/accent ring)
+  ctx.beginPath();
+  ctx.arc(cx, cy, avatarR, 0, Math.PI * 2);
+  ctx.fillStyle = isDark ? theme.gold : "#FFF8EC";
+  ctx.fill();
+  ctx.lineWidth = 4.5;
+  ctx.strokeStyle = theme.gold;
+  ctx.stroke();
+
+  if (avatarImg && avatarImg.complete && avatarImg.naturalWidth > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, avatarR - 3, 0, Math.PI * 2);
+    ctx.clip();
+    const scale = Math.max((avatarR * 2) / avatarImg.naturalWidth, (avatarR * 2) / avatarImg.naturalHeight);
+    const dw = avatarImg.naturalWidth * scale;
+    const dh = avatarImg.naturalHeight * scale;
+    ctx.drawImage(avatarImg, cx - dw / 2, cy - dh / 2, dw, dh);
+    ctx.restore();
+  } else {
+    ctx.beginPath();
+    ctx.arc(cx, cy, avatarR - 2, 0, Math.PI * 2);
+    ctx.fillStyle = isDark ? theme.gold : theme.pillBg;
+    ctx.fill();
+    ctx.fillStyle = isDark ? theme.darkBg : theme.pillInk;
+    ctx.font = '700 34px "Inter Variable", Inter, "PingFang SC", sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText((authorName || "Y").slice(0, 1).toUpperCase(), cx, cy + 2);
+  }
+
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = isDark ? theme.darkInk : theme.ink;
+  ctx.font = '700 34px "Inter Variable", Inter, "PingFang SC", sans-serif';
+  ctx.fillText(authorName || "创作者", x + avatarR * 2 + 24, y + 38);
+
+  if (authorBio) {
+    ctx.fillStyle = isDark ? "rgba(246,228,200,0.74)" : theme.muted;
+    ctx.font = '500 24px "PingFang SC", "Noto Sans CJK SC", sans-serif';
+    ctx.fillText(authorBio.slice(0, 26), x + avatarR * 2 + 24, y + 74);
+  }
+  ctx.restore();
+}
+
+function drawSubtleGrid(ctx, w, h, color, step = 44) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  for (let x = step; x < w; x += step) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, h);
+    ctx.stroke();
+  }
+  for (let y = step; y < h; y += step) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/* ==========================================================================
+   1080 x 1440 Xiaohongshu 3:4 Card Canvas Renderer
+   ========================================================================== */
+
+/* ===== 1:1 404NotBoring 极简白 Editorial Card Renderer (Matches published 404NotBoring slides) ===== */
+function renderEditorialMinimalCard(ctx, card, { theme, pageIndex, totalPages, authorName, authorBio, avatarImg }) {
+  const W = 1080;
+  const H = 1440;
+  const padX = 92;
+  const fontSans = '"PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", -apple-system, sans-serif';
+  const fontNum = '"Inter Variable", Inter, "PingFang SC", sans-serif';
+  const bronze = theme.gold || "#B57628";
+  const navy = theme.ink || "#1C314A";
+  const bodyInk = theme.bodyInk || "#2C3540";
+  const muted = theme.muted || "#7A8694";
+  const creamFill = theme.surface || "#FDF4E6";
+  const mistFill = theme.bgAlt || "#F5F7FA";
+
+  // Crisp pure white canvas — zero borders, zero grid noise, generous editorial breathing room
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(0, 0, W, H);
+
+  // Top-left fractional counter "01 / 06" + crisp bronze underline
+  const fracStr = `${String(pageIndex + 1).padStart(2, "0")} / ${String(totalPages).padStart(2, "0")}`;
+  ctx.font = `700 28px ${fontNum}`;
+  ctx.fillStyle = bronze;
+  ctx.fillText(fracStr, padX, 114);
+  const fracW = Math.max(82, ctx.measureText(fracStr).width);
+  ctx.fillRect(padX, 126, fracW, 4);
+
+  // Muted category kicker directly beneath fraction
+  const kickerText = card.type === "cover"
+    ? (card.badge && card.badge !== "笔记卡片" && card.badge !== "YING 笔记卡片" ? card.badge : "深度方法笔记")
+    : card.type === "outro"
+    ? "要点收束 · 行动提醒"
+    : (card.badge && !/^PART\s+\d+$/i.test(card.badge) ? card.badge : "核心拆解与实操");
+  ctx.font = `500 28px ${fontSans}`;
+  ctx.fillStyle = muted;
+  ctx.fillText(kickerText, padX, 182);
+
+  // Helper: Quiet editorial footer (left brand tag, right subtle avatar on cover/outro)
+  const drawQuietFooter = (showAvatar = false) => {
+    ctx.fillStyle = "#9CA3AF";
+    ctx.font = `500 24px ${fontSans}`;
+    ctx.fillText(`${authorName} · 404NotBoring`, padX, 1368);
+    if (showAvatar && avatarImg && avatarImg.complete && avatarImg.naturalWidth > 0) {
+      const avSize = 54;
+      const ax = W - padX - avSize;
+      const ay = 1330;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(ax + avSize / 2, ay + avSize / 2, avSize / 2, 0, Math.PI * 2);
+      ctx.closePath();
+      ctx.clip();
+      const sw = avatarImg.naturalWidth;
+      const sh = avatarImg.naturalHeight;
+      const side = Math.min(sw, sh);
+      ctx.drawImage(avatarImg, (sw - side) / 2, (sh - side) / 2, side, side, ax, ay, avSize, avSize);
+      ctx.restore();
+      ctx.strokeStyle = "#E5E7EB";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(ax + avSize / 2, ay + avSize / 2, avSize / 2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  };
+
+  /* --- COVER (P1) --- */
+  if (card.type === "cover") {
+    const cleanTitle = plainTitleFromBracketed(card.heading || "一篇值得收藏的方法论笔记");
+    ctx.font = `700 72px ${fontSans}`;
+    ctx.fillStyle = navy;
+    const tLines = wrapMixedText(ctx, cleanTitle, W - padX * 2, 4);
+    let curY = 290;
+    tLines.forEach((tl) => {
+      ctx.fillText(tl, padX, curY);
+      curY += 98;
+    });
+
+    // Signature short warm bronze bar directly beneath cover headline
+    ctx.fillStyle = bronze;
+    roundRectPath(ctx, padX, curY - 46, 134, 6, 3);
+    ctx.fill();
+    curY += 26;
+
+    // Calm lead summary paragraph
+    if (card.subtitle) {
+      ctx.font = `500 34px ${fontSans}`;
+      ctx.fillStyle = "#3E4A56";
+      const sLines = wrapMixedText(ctx, card.subtitle, W - padX * 2, 3);
+      sLines.forEach((sl) => {
+        ctx.fillText(sl, padX, curY);
+        curY += 56;
+      });
+      curY += 28;
+    }
+
+    // Soft alternating cream / mist preview blocks (signature 404NotBoring cover card rhythm)
+    const previewItems = [
+      `拆解核心判断框架：把「${cleanTitle.slice(0, 18)}」落到可执行动作。`,
+      `共 ${totalPages} 页结构化卡片，含关键要点、对比表格与检查清单。`,
+    ];
+    previewItems.forEach((txt, idx) => {
+      if (curY > 1060) return;
+      ctx.font = `500 33px ${fontSans}`;
+      const lines = wrapMixedText(ctx, txt, W - padX * 2 - 110, 3);
+      const bh = Math.max(128, lines.length * 52 + 64);
+      roundRectPath(ctx, padX, curY, W - padX * 2, bh, 22);
+      ctx.fillStyle = idx % 2 === 0 ? creamFill : mistFill;
+      ctx.fill();
+
+      ctx.font = `700 32px ${fontNum}`;
+      ctx.fillStyle = bronze;
+      ctx.fillText(String(idx + 1), padX + 34, curY + 72);
+
+      ctx.font = `500 33px ${fontSans}`;
+      ctx.fillStyle = bodyInk;
+      lines.forEach((ln, li) => ctx.fillText(ln, padX + 80, curY + 72 + li * 52));
+      curY += bh + 24;
+    });
+
+    ctx.font = `500 28px ${fontSans}`;
+    ctx.fillStyle = muted;
+    ctx.fillText("左右滑动阅读完整卡片 · 可直接对照练习", padX, Math.min(curY + 34, 1230));
+    drawQuietFooter(true);
+    return;
+  }
+
+  /* --- OUTRO (FINAL SLIDE) --- */
+  if (card.type === "outro") {
+    let curY = 290;
+    ctx.font = `700 58px ${fontSans}`;
+    ctx.fillStyle = navy;
+    ctx.fillText("写在最后", padX, curY);
+    ctx.fillStyle = bronze;
+    roundRectPath(ctx, padX, curY + 26, 110, 5, 2.5);
+    ctx.fill();
+    curY += 96;
+
+    // Warm cream Key Insight quote card
+    ctx.font = `700 42px ${fontSans}`;
+    const qLines = wrapMixedText(ctx, card.heading || "把每一次思考与实践沉淀成可复用的方法论。", W - padX * 2 - 84, 4);
+    const qh = Math.max(240, qLines.length * 66 + 130);
+    roundRectPath(ctx, padX, curY, W - padX * 2, qh, 24);
+    ctx.fillStyle = creamFill;
+    ctx.fill();
+
+    ctx.font = `700 26px ${fontNum}`;
+    ctx.fillStyle = bronze;
+    ctx.fillText("Key Insight", padX + 42, curY + 62);
+
+    ctx.font = `700 42px ${fontSans}`;
+    ctx.fillStyle = navy;
+    qLines.forEach((ql, qi) => ctx.fillText(ql, padX + 42, curY + 126 + qi * 66));
+    curY += qh + 44;
+
+    // Author signature block (mirrors ref_404_article.html ending)
+    roundRectPath(ctx, padX, curY, W - padX * 2, 236, 22);
+    ctx.fillStyle = mistFill;
+    ctx.fill();
+    drawSignatureBadge(ctx, padX + 40, curY + 36, {
+      theme,
+      authorName,
+      authorBio: authorBio || "高校青年教师 · 每天学一点 AI、用一点 AI",
+      avatarImg,
+      isDark: false,
+    });
+    ctx.font = `700 32px ${fontSans}`;
+    ctx.fillStyle = navy;
+    ctx.fillText("愿你我都成为发光发热之人！", padX + 40, curY + 196);
+
+    drawQuietFooter(false);
+    return;
+  }
+
+  /* --- CONTENT CARDS (P2..Pn) --- */
+  let curY = 276;
+  ctx.font = `700 58px ${fontSans}`;
+  ctx.fillStyle = navy;
+  const hLines = wrapMixedText(ctx, card.heading || `要点 ${pageIndex}`, W - padX * 2, 2);
+  hLines.forEach((hl) => {
+    ctx.fillText(hl, padX, curY);
+    curY += 78;
+  });
+
+  // Short subtle bronze accent line under heading
+  ctx.fillStyle = bronze;
+  roundRectPath(ctx, padX, curY - 40, 92, 5, 2.5);
+  ctx.fill();
+  curY += 20;
+
+  const bullets = (card.bullets || []).filter(Boolean);
+  const contentBottomLimit = card.takeaway ? 1160 : 1280;
+
+  if (card.layout === "table" && card.tableData?.headers?.length >= 2) {
+    const headers = card.tableData.headers;
+    const rows = card.tableData.rows || [];
+    const colCount = headers.length;
+    const tableW = W - padX * 2;
+    const headerFs = colCount <= 3 ? 28 : colCount === 4 ? 25 : 22;
+    const cellFs = colCount <= 3 ? 26 : colCount === 4 ? 23 : 20;
+    const lineH = Math.round(cellFs * 1.5);
+    const cellPadX = colCount <= 3 ? 24 : 18;
+    const cellPadY = colCount <= 3 ? 22 : 18;
+
+    ctx.font = `700 ${headerFs}px ${fontSans}`;
+    const headerMinWidths = headers.map((h) => ctx.measureText(h || "").width + cellPadX * 2 + 8);
+    ctx.font = `500 ${cellFs}px ${fontSans}`;
+    const weights = headers.map((h, ci) => {
+      let bodyMax = 0;
+      rows.forEach((r) => {
+        const w = ctx.measureText(r?.[ci] || "").width + cellPadX * 2;
+        if (w > bodyMax) bodyMax = w;
+      });
+      return Math.max(Math.min(250, headerMinWidths[ci]), Math.min(360, bodyMax) * 0.88, 110);
+    });
+    const sumW = weights.reduce((a, b) => a + b, 0) || 1;
+    let colWidths = weights.map((w) => (w / sumW) * tableW);
+    const minColW = Math.min(130, tableW / (colCount + 0.5));
+    colWidths = colWidths.map((w, ci) => Math.max(minColW, headerMinWidths[ci] <= 220 ? Math.max(w, headerMinWidths[ci]) : w));
+    const normSum = colWidths.reduce((a, b) => a + b, 0);
+    colWidths = colWidths.map((w) => (w / normSum) * tableW);
+
+    ctx.font = `700 ${headerFs}px ${fontSans}`;
+    const wrappedHeader = headers.map((h, ci) => wrapMixedText(ctx, h || "", colWidths[ci] - cellPadX * 2, 2));
+    const headerH = Math.max(74, Math.max(...wrappedHeader.map((ls) => Math.max(1, ls.length))) * Math.round(headerFs * 1.38) + cellPadY * 2);
+
+    const measuredRows = [];
+    let totalRowsH = headerH;
+    for (const r of rows) {
+      const wrappedCells = headers.map((_, ci) => {
+        ctx.font = `${ci === 0 ? 700 : 500} ${cellFs}px ${fontSans}`;
+        return wrapMixedText(ctx, r?.[ci] || "—", colWidths[ci] - cellPadX * 2, 4);
+      });
+      const maxLines = Math.max(1, ...wrappedCells.map((ls) => Math.max(1, ls.length)));
+      const rowH = Math.max(68, maxLines * lineH + cellPadY * 2);
+      if (curY + totalRowsH + rowH > contentBottomLimit) break;
+      measuredRows.push({ cells: wrappedCells, h: rowH });
+      totalRowsH += rowH;
+    }
+
+    const tableY = curY;
+    ctx.save();
+    roundRectPath(ctx, padX, tableY, tableW, totalRowsH, 20);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fill();
+    ctx.clip();
+
+    // Soft cool-mist header bar + bronze underline (light editorial journal table)
+    ctx.fillStyle = mistFill;
+    ctx.fillRect(padX, tableY, tableW, headerH);
+    ctx.fillStyle = bronze;
+    ctx.fillRect(padX, tableY + headerH - 3, tableW, 3);
+
+    ctx.fillStyle = navy;
+    ctx.font = `700 ${headerFs}px ${fontSans}`;
+    let colX = padX;
+    wrappedHeader.forEach((lines, ci) => {
+      const blockH = lines.length * Math.round(headerFs * 1.38);
+      let ty = tableY + (headerH - blockH) / 2 + headerFs * 0.88;
+      lines.forEach((ln) => {
+        ctx.fillText(ln, colX + cellPadX, ty);
+        ty += Math.round(headerFs * 1.38);
+      });
+      colX += colWidths[ci];
+    });
+
+    let ry = tableY + headerH;
+    measuredRows.forEach((rowObj, rIdx) => {
+      ctx.fillStyle = rIdx % 2 === 1 ? "#FDF9F2" : "#FFFFFF";
+      ctx.fillRect(padX, ry, tableW, rowObj.h);
+      ctx.strokeStyle = "#ECEEF2";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(padX, ry);
+      ctx.lineTo(padX + tableW, ry);
+      ctx.stroke();
+
+      let cx = padX;
+      rowObj.cells.forEach((lines, ci) => {
+        ctx.font = `${ci === 0 ? 700 : 500} ${cellFs}px ${fontSans}`;
+        ctx.fillStyle = ci === 0 ? navy : bodyInk;
+        const blockH = lines.length * lineH;
+        let ty = ry + (rowObj.h - blockH) / 2 + cellFs * 0.88;
+        lines.forEach((ln) => {
+          ctx.fillText(ln, cx + cellPadX, ty);
+          ty += lineH;
+        });
+        cx += colWidths[ci];
+      });
+      ry += rowObj.h;
+    });
+    ctx.restore();
+
+    roundRectPath(ctx, padX, tableY, tableW, totalRowsH, 20);
+    ctx.strokeStyle = "#E6E9EF";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    curY = tableY + totalRowsH + 28;
+  } else if (card.layout === "quote") {
+    const quoteMain = card.takeaway || bullets[0] || card.heading;
+    ctx.font = `700 42px ${fontSans}`;
+    const qls = wrapMixedText(ctx, quoteMain, W - padX * 2 - 84, 5);
+    const qh = Math.max(250, qls.length * 66 + 130);
+    roundRectPath(ctx, padX, curY, W - padX * 2, qh, 24);
+    ctx.fillStyle = creamFill;
+    ctx.fill();
+
+    ctx.font = `700 26px ${fontNum}`;
+    ctx.fillStyle = bronze;
+    ctx.fillText("Key Insight", padX + 42, curY + 62);
+
+    ctx.font = `700 42px ${fontSans}`;
+    ctx.fillStyle = navy;
+    qls.forEach((ql, qi) => ctx.fillText(ql, padX + 42, curY + 126 + qi * 66));
+    curY += qh + 32;
+
+    if (bullets.length > 1) {
+      bullets.slice(1, 3).forEach((b, idx) => {
+        ctx.font = `500 32px ${fontSans}`;
+        const bl = wrapMixedText(ctx, b, W - padX * 2 - 80, 3);
+        const bh = bl.length * 50 + 54;
+        roundRectPath(ctx, padX, curY, W - padX * 2, bh, 20);
+        ctx.fillStyle = idx % 2 === 0 ? mistFill : creamFill;
+        ctx.fill();
+        ctx.fillStyle = bodyInk;
+        bl.forEach((line, li) => ctx.fillText(line, padX + 40, curY + 56 + li * 50));
+        curY += bh + 20;
+      });
+    }
+  } else if (card.layout === "keynote") {
+    // Esther #3 Key Insight Dashed Editorial Note Card (floating badge + dashed accent frame!)
+    const noteItems = bullets.length ? bullets : [card.takeaway || card.heading];
+    noteItems.slice(0, 3).forEach((item, idx) => {
+      if (curY > contentBottomLimit - 140) return;
+      const splitM = item.match(/^([^：:]{2,18})[：:]\s*(.+)$/);
+      const badgeTxt = splitM ? splitM[1] : `Key Note 0${idx + 1}`;
+      const bodyTxt = splitM ? splitM[2] : item;
+      ctx.font = `500 33px ${fontSans}`;
+      const lines = wrapMixedText(ctx, bodyTxt, W - padX * 2 - 84, 4);
+      const boxH = Math.max(168, lines.length * 54 + 92);
+
+      // Dashed rounded card
+      ctx.save();
+      roundRectPath(ctx, padX, curY + 18, W - padX * 2, boxH, 20);
+      ctx.fillStyle = idx % 2 === 0 ? "#FFFFFF" : "#FCFBF7";
+      ctx.fill();
+      ctx.setLineDash([12, 8]);
+      ctx.strokeStyle = idx % 2 === 0 ? bronze : theme.accent;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+
+      // Floating eyebrow badge overlapping top border (Esther #3 signature!)
+      ctx.font = `700 26px ${fontSans}`;
+      const bw = ctx.measureText(badgeTxt).width + 32;
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(padX + 28, curY - 4, bw, 40);
+      ctx.fillStyle = idx % 2 === 0 ? bronze : theme.accent;
+      ctx.fillText(badgeTxt, padX + 44, curY + 26);
+
+      ctx.font = `500 33px ${fontSans}`;
+      ctx.fillStyle = bodyInk;
+      lines.forEach((ln, li) => ctx.fillText(ln, padX + 42, curY + 86 + li * 54));
+      curY += boxH + 42;
+    });
+  } else {
+    // Borderless alternating warm-cream (#FDF4E6) & cool-mist (#F5F7FA) blocks (404NotBoring signature!)
+    const isSteps = card.layout === "steps";
+    bullets.forEach((item, idx) => {
+      if (curY > contentBottomLimit - 100) return;
+      const splitM = item.match(/^([^：:]{2,18})[：:]\s*(.+)$/);
+      const lead = splitM ? splitM[1] : "";
+      const rest = splitM ? splitM[2] : item;
+
+      ctx.font = `500 33px ${fontSans}`;
+      const textX = isSteps ? padX + 78 : padX + 38;
+      const maxW = W - padX * 2 - (isSteps ? 114 : 76);
+      const bodyLines = wrapMixedText(ctx, rest, maxW, lead ? 3 : 4);
+      const cardH = Math.max(120, (lead ? 54 : 10) + bodyLines.length * 52 + 52);
+
+      roundRectPath(ctx, padX, curY, W - padX * 2, cardH, 22);
+      ctx.fillStyle = idx % 2 === 0 ? creamFill : mistFill;
+      ctx.fill();
+
+      let ty = curY + 62;
+      if (isSteps) {
+        ctx.font = `700 32px ${fontNum}`;
+        ctx.fillStyle = bronze;
+        ctx.fillText(String(idx + 1), padX + 34, ty);
+      }
+      if (lead) {
+        ctx.font = `700 31px ${fontSans}`;
+        ctx.fillStyle = card.layout === "compare" ? navy : bronze;
+        ctx.fillText(card.layout === "compare" ? `✓ ${lead}` : lead, textX, ty);
+        ty += 50;
+      }
+      ctx.font = `500 33px ${fontSans}`;
+      ctx.fillStyle = bodyInk;
+      bodyLines.forEach((ln) => {
+        ctx.fillText(ln, textX, ty);
+        ty += 52;
+      });
+      curY += cardH + 22;
+    });
+  }
+
+  // Quiet bottom takeaway note (plain clean text directly below blocks, matching 404NotBoring)
+  const skipTakeaway = card.layout === "quote" || (card.layout === "keynote" && (!bullets.length || bullets.includes(card.takeaway)));
+  if (card.takeaway && !skipTakeaway) {
+    ctx.font = `500 28px ${fontSans}`;
+    ctx.fillStyle = "#4A5562";
+    const tkLines = wrapMixedText(ctx, `检查：${card.takeaway}`, W - padX * 2, 2);
+    let ty = Math.min(curY + 28, 1220);
+    tkLines.forEach((tl) => {
+      ctx.fillText(tl, padX, ty);
+      ty += 44;
+    });
+  }
+
+  drawQuietFooter(false);
+}
+
+export function renderXhsCardCanvas(
+  canvas,
+  card,
+  { themeKey = "404-editorial", pageIndex = 0, totalPages = 1, authorName = "创作者", authorBio = "知识管理 · 科研写作 · AI 效率实践", avatarImg = null } = {}
+) {
+  const W = 1080;
+  const H = 1440;
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const theme = CREATOR_THEMES[themeKey] || CREATOR_THEMES["404-editorial"];
+  if (theme.editorialMinimal && card.layout !== "dark") {
+    renderEditorialMinimalCard(ctx, card, { theme, pageIndex, totalPages, authorName, authorBio, avatarImg });
+    return;
+  }
+  const isThemeDark = Boolean(theme.isDark);
+  const isDarkCard = card.layout === "dark" || isThemeDark;
+  const fontDisplay = '"STDongGuanTi", "上图东观体", "CooperZhengKai", "汇迹正楷", "Songti SC", serif';
+  const fontHeading = '"CooperZhengKai", "汇迹正楷", "PingFang SC", "Noto Sans CJK SC", serif';
+  const fontBody = '"PingFang SC", "Noto Sans CJK SC", "Inter Variable", -apple-system, sans-serif';
+  const fontNum = '"Inter Variable", Inter, "PingFang SC", sans-serif';
+
+  ctx.clearRect(0, 0, W, H);
+
+  /* ===== COVER CARD (P1) ===== */
+  if (card.type === "cover") {
+    ctx.fillStyle = theme.bg;
+    ctx.fillRect(0, 0, W, H);
+    if (!theme.noGrid) drawSubtleGrid(ctx, W, H, theme.gridLine, 44);
+
+    // Signature YING 28px gold/accent frame border
+    const frameW = themeKey === "ying-brand" ? 28 : 18;
+    ctx.strokeStyle = theme.coverBorder;
+    ctx.lineWidth = frameW;
+    ctx.strokeRect(frameW / 2, frameW / 2, W - frameW, H - frameW);
+
+    // Top kicker pill + slide count
+    const padX = 92;
+    let curY = 136;
+    const badgeText = card.badge || "干货笔记";
+    ctx.font = `700 26px ${fontBody}`;
+    const bw = ctx.measureText(badgeText).width + 44;
+    roundRectPath(ctx, padX, curY, bw, 52, 26);
+    ctx.fillStyle = theme.pillBg;
+    ctx.fill();
+    ctx.fillStyle = theme.pillInk;
+    ctx.textBaseline = "middle";
+    ctx.fillText(badgeText, padX + 22, curY + 27);
+
+    // Slide count pill at top right
+    const countLbl = `共 ${totalPages} 张 · 左右滑动`;
+    ctx.font = `600 24px ${fontBody}`;
+    ctx.fillStyle = theme.muted;
+    ctx.textAlign = "right";
+    ctx.fillText(countLbl, W - padX, curY + 27);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+
+    // Parse optional 【highlighted keyword】 in cover title
+    curY = 278;
+    const rawHeading = card.heading || "一篇值得收藏的方法论笔记";
+    const mHi = rawHeading.match(/【([^】]+)】/);
+    const hiWord = mHi ? mHi[1] : "";
+    const restHeading = mHi ? rawHeading.replace(/【[^】]+】/, "").trim() : rawHeading;
+
+    if (hiWord) {
+      ctx.font = `700 72px ${fontDisplay}`;
+      const hiLines = wrapMixedText(ctx, hiWord, W - padX * 2 - 48, 2);
+      hiLines.forEach((hl) => {
+        const hw = Math.min(W - padX * 2, ctx.measureText(hl).width + 44);
+        roundRectPath(ctx, padX, curY - 64, hw, 92, 16);
+        ctx.fillStyle = theme.pillBg;
+        ctx.fill();
+        ctx.fillStyle = theme.pillInk;
+        ctx.fillText(hl, padX + 22, curY + 4);
+        curY += 110;
+      });
+      curY += 12;
+    }
+
+    if (restHeading) {
+      ctx.font = `700 76px ${fontDisplay}`;
+      ctx.fillStyle = theme.ink;
+      const tLines = wrapMixedText(ctx, restHeading, W - padX * 2, 4);
+      tLines.forEach((tl) => {
+        ctx.fillText(tl, padX, curY);
+        curY += 104;
+      });
+    }
+
+    // Accent bar under title
+    curY += 14;
+    roundRectPath(ctx, padX, curY, 132, 10, 5);
+    ctx.fillStyle = theme.gold;
+    ctx.fill();
+    curY += 68;
+
+    // Subtitle
+    if (card.subtitle) {
+      ctx.font = `500 38px ${fontBody}`;
+      ctx.fillStyle = theme.bodyInk;
+      const subLines = wrapMixedText(ctx, card.subtitle, W - padX * 2, 3);
+      subLines.forEach((sl) => {
+        ctx.fillText(sl, padX, curY);
+        curY += 58;
+      });
+    }
+
+    // Decorative editorial reading card in lower-middle space
+    const boxY = Math.max(curY + 34, 920);
+    const boxH = 176;
+    if (boxY + boxH < 1200) {
+      roundRectPath(ctx, padX, boxY, W - padX * 2, boxH, 20);
+      ctx.fillStyle = theme.surface;
+      ctx.fill();
+      ctx.strokeStyle = theme.rule;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = theme.muted;
+      ctx.font = `600 24px ${fontBody}`;
+      ctx.fillText("本期看点速览", padX + 34, boxY + 52);
+
+      ctx.fillStyle = theme.bodyInk;
+      ctx.font = `600 30px ${fontBody}`;
+      const previewTxt = `划开卡片，3 分钟拆解「${plainTitleFromBracketed(rawHeading).slice(0, 22)}」核心步骤与实操清单 →`;
+      const pLines = wrapMixedText(ctx, previewTxt, W - padX * 2 - 68, 2);
+      pLines.forEach((pl, pi) => ctx.fillText(pl, padX + 34, boxY + 102 + pi * 44));
+    }
+
+    // Footer Signature
+    ctx.strokeStyle = theme.rule;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(padX, 1228);
+    ctx.lineTo(W - padX, 1228);
+    ctx.stroke();
+
+    drawSignatureBadge(ctx, padX, 1254, { theme, authorName, authorBio, avatarImg, isDark: isThemeDark });
+    return;
+  }
+
+  /* ===== OUTRO CARD (FINAL SLIDE) ===== */
+  if (card.type === "outro") {
+    ctx.fillStyle = theme.bg;
+    ctx.fillRect(0, 0, W, H);
+    if (!theme.noGrid) drawSubtleGrid(ctx, W, H, theme.gridLine, 48);
+
+    const padX = 96;
+    // Oversized faint quotation mark
+    ctx.fillStyle = isThemeDark ? "rgba(251, 192, 36, 0.2)" : "rgba(6, 82, 121, 0.13)";
+    ctx.font = `700 240px Georgia, serif`;
+    ctx.fillText("“", padX - 18, 350);
+
+    // Quote Card
+    roundRectPath(ctx, padX, 340, W - padX * 2, 430, 26);
+    ctx.fillStyle = theme.surface;
+    ctx.fill();
+    ctx.strokeStyle = theme.rule;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = theme.ink;
+    ctx.font = `700 50px ${fontHeading}`;
+    const qLines = wrapMixedText(ctx, card.heading || "把每一次思考与实践沉淀成方法论。", W - padX * 2 - 96, 4);
+    let qy = 468;
+    qLines.forEach((ql) => {
+      ctx.fillText(ql, padX + 48, qy);
+      qy += 76;
+    });
+
+    // Centered Signature + CTA Pill
+    drawSignatureBadge(ctx, padX, 875, { theme, authorName, authorBio, avatarImg, isDark: isThemeDark });
+
+    const ctaText = `关注 ${authorName} · 持续更新干货`;
+    ctx.font = `700 32px ${fontBody}`;
+    const cw = ctx.measureText(ctaText).width + 72;
+    roundRectPath(ctx, padX, 1018, cw, 78, 39);
+    ctx.fillStyle = theme.pillBg;
+    ctx.fill();
+    ctx.fillStyle = theme.pillInk;
+    ctx.textBaseline = "middle";
+    ctx.fillText(ctaText, padX + 36, 1058);
+    ctx.textBaseline = "alphabetic";
+
+    if (card.takeaway) {
+      ctx.fillStyle = theme.muted;
+      ctx.font = `500 28px ${fontBody}`;
+      ctx.fillText(card.takeaway, padX, 1164);
+    }
+
+    // Iconic 3-color bottom brand bar
+    const barY = H - 22;
+    ctx.fillStyle = theme.accent;
+    ctx.fillRect(0, barY, W * 0.68, 22);
+    ctx.fillStyle = theme.gold;
+    ctx.fillRect(W * 0.68, barY, W * 0.24, 22);
+    ctx.fillStyle = theme.red;
+    ctx.fillRect(W * 0.92, barY, W * 0.08, 22);
+    return;
+  }
+
+  /* ===== CONTENT CARDS (P2..Pn, Varied Editorial Layouts) ===== */
+  const padX = 84;
+  ctx.fillStyle = isDarkCard ? theme.darkBg : theme.bg;
+  ctx.fillRect(0, 0, W, H);
+  if (!isDarkCard && !theme.noGrid) drawSubtleGrid(ctx, W, H, theme.gridLine, 52);
+
+  // Oversized subtle page number watermark at top right
+  const numStr = String(pageIndex).padStart(2, "0");
+  ctx.save();
+  ctx.fillStyle = isDarkCard ? "rgba(251, 192, 36, 0.14)" : "rgba(6, 82, 121, 0.09)";
+  ctx.font = `800 170px ${fontNum}`;
+  ctx.textAlign = "right";
+  ctx.fillText(numStr, W - padX + 10, 212);
+  ctx.restore();
+
+  // Top Header Row: Badge Pill + Page Fraction
+  const badgeLbl = card.badge || `PART ${numStr}`;
+  ctx.font = `700 24px ${fontNum}`;
+  const bW = ctx.measureText(badgeLbl).width + 38;
+  roundRectPath(ctx, padX, 86, bW, 44, 22);
+  ctx.fillStyle = isDarkCard ? theme.gold : theme.pillBg;
+  ctx.fill();
+  ctx.fillStyle = isDarkCard ? theme.darkBg : theme.pillInk;
+  ctx.textBaseline = "middle";
+  ctx.fillText(badgeLbl, padX + 19, 109);
+  ctx.textBaseline = "alphabetic";
+
+  // Page Heading
+  let curY = 210;
+  ctx.fillStyle = isDarkCard ? theme.darkInk : theme.ink;
+  ctx.font = `700 54px ${fontHeading}`;
+  const hLines = wrapMixedText(ctx, card.heading || `要点 ${pageIndex}`, W - padX * 2 - 140, 2);
+  hLines.forEach((hl) => {
+    ctx.fillText(hl, padX, curY);
+    curY += 74;
+  });
+
+  // Clean horizontal divider
+  curY += 8;
+  ctx.fillStyle = isDarkCard ? theme.gold : theme.rule;
+  ctx.fillRect(padX, curY, isDarkCard ? 120 : W - padX * 2, isDarkCard ? 6 : 2);
+  curY += 54;
+
+  const bullets = (card.bullets || []).filter(Boolean);
+  const contentBottomLimit = card.takeaway ? 1090 : 1270;
+
+  if (card.layout === "table" && card.tableData?.headers?.length >= 2) {
+    /* ===== PUBLICATION-GRADE NATIVE CANVAS TABLE CARD ===== */
+    const headers = card.tableData.headers;
+    const rows = card.tableData.rows || [];
+    const colCount = headers.length;
+    const tableW = W - padX * 2;
+
+    // Auto-scale typography by column count so dense academic tables stay ultra-crisp
+    const headerFs = colCount <= 3 ? 28 : colCount === 4 ? 25 : 22;
+    const cellFs = colCount <= 3 ? 26 : colCount === 4 ? 23 : 20;
+    const lineH = Math.round(cellFs * 1.48);
+    const cellPadX = colCount <= 3 ? 24 : 18;
+    const cellPadY = colCount <= 3 ? 20 : 16;
+
+    // Smart proportional column widths: keep short/medium headers single-line while adapting to body text
+    ctx.font = `700 ${headerFs}px ${fontBody}`;
+    const headerMinWidths = headers.map((h) => ctx.measureText(h || "").width + cellPadX * 2 + 8);
+    ctx.font = `600 ${cellFs}px ${fontBody}`;
+    const weights = headers.map((h, ci) => {
+      let bodyMax = 0;
+      rows.forEach((r) => {
+        const w = ctx.measureText(r?.[ci] || "").width + cellPadX * 2;
+        if (w > bodyMax) bodyMax = w;
+      });
+      const headerTarget = Math.min(250, headerMinWidths[ci]);
+      const bodyTarget = Math.min(360, bodyMax);
+      return Math.max(headerTarget, bodyTarget * 0.88, 110);
+    });
+    const sumW = weights.reduce((a, b) => a + b, 0) || 1;
+    let colWidths = weights.map((w) => (w / sumW) * tableW);
+    const minColW = Math.min(130, tableW / (colCount + 0.5));
+    colWidths = colWidths.map((w, ci) =>
+      Math.max(minColW, headerMinWidths[ci] <= 220 ? Math.max(w, headerMinWidths[ci]) : w)
+    );
+    const normSum = colWidths.reduce((a, b) => a + b, 0);
+    colWidths = colWidths.map((w) => (w / normSum) * tableW);
+
+    // Pre-wrap header + every body row to compute exact dynamic row heights
+    ctx.font = `700 ${headerFs}px ${fontBody}`;
+    const wrappedHeader = headers.map((h, ci) => wrapMixedText(ctx, h || "", colWidths[ci] - cellPadX * 2, 2));
+    const headerH = Math.max(72, Math.max(...wrappedHeader.map((ls) => Math.max(1, ls.length))) * Math.round(headerFs * 1.38) + cellPadY * 2);
+
+    const measuredRows = [];
+    let totalRowsH = headerH;
+    for (const r of rows) {
+      const wrappedCells = headers.map((_, ci) => {
+        ctx.font = `${ci === 0 ? 700 : 500} ${cellFs}px ${fontBody}`;
+        return wrapMixedText(ctx, r?.[ci] || "—", colWidths[ci] - cellPadX * 2, 4);
+      });
+      const maxLines = Math.max(1, ...wrappedCells.map((ls) => Math.max(1, ls.length)));
+      const rowH = Math.max(66, maxLines * lineH + cellPadY * 2);
+      if (curY + totalRowsH + rowH > contentBottomLimit + 20) break;
+      measuredRows.push({ cells: wrappedCells, h: rowH });
+      totalRowsH += rowH;
+    }
+
+    // Draw outer rounded table container with clipping
+    const tableY = curY;
+    ctx.save();
+    roundRectPath(ctx, padX, tableY, tableW, totalRowsH, 18);
+    ctx.fillStyle = isDarkCard ? "#181F2A" : theme.surface;
+    ctx.fill();
+    ctx.clip();
+
+    // Header Row Fill
+    ctx.fillStyle = theme.pillBg;
+    ctx.fillRect(padX, tableY, tableW, headerH);
+
+    // Header Text
+    ctx.fillStyle = theme.pillInk;
+    ctx.font = `700 ${headerFs}px ${fontBody}`;
+    let colX = padX;
+    wrappedHeader.forEach((lines, ci) => {
+      const blockH = lines.length * Math.round(headerFs * 1.38);
+      let ty = tableY + (headerH - blockH) / 2 + headerFs * 0.88;
+      lines.forEach((ln) => {
+        ctx.fillText(ln, colX + cellPadX, ty);
+        ty += Math.round(headerFs * 1.38);
+      });
+      colX += colWidths[ci];
+    });
+
+    // Body Rows (Alternating zebra wash + subtle horizontal/vertical hairlines)
+    let ry = tableY + headerH;
+    measuredRows.forEach((rowObj, rIdx) => {
+      if (rIdx % 2 === 1) {
+        ctx.fillStyle = isDarkCard ? "#1E2634" : theme.bgAlt;
+        ctx.fillRect(padX, ry, tableW, rowObj.h);
+      }
+      // Horizontal top hairline
+      ctx.strokeStyle = theme.rule;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(padX, ry);
+      ctx.lineTo(padX + tableW, ry);
+      ctx.stroke();
+
+      let cx = padX;
+      rowObj.cells.forEach((lines, ci) => {
+        if (ci > 0) {
+          ctx.strokeStyle = theme.rule;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(cx, ry);
+          ctx.lineTo(cx, ry + rowObj.h);
+          ctx.stroke();
+        }
+        ctx.font = `${ci === 0 ? 700 : 500} ${cellFs}px ${fontBody}`;
+        ctx.fillStyle = ci === 0 ? (isDarkCard ? theme.gold : theme.ink) : (isDarkCard ? theme.darkInk : theme.bodyInk);
+        const blockH = lines.length * lineH;
+        let ty = ry + (rowObj.h - blockH) / 2 + cellFs * 0.88;
+        lines.forEach((ln) => {
+          ctx.fillText(ln, cx + cellPadX, ty);
+          ty += lineH;
+        });
+        cx += colWidths[ci];
+      });
+      ry += rowObj.h;
+    });
+    ctx.restore();
+
+    // Crisp outer border stroke
+    roundRectPath(ctx, padX, tableY, tableW, totalRowsH, 18);
+    ctx.strokeStyle = theme.rule;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    curY = tableY + totalRowsH + 20;
+  } else if (card.layout === "quote") {
+    // Editorial Pull-Quote Centerpiece
+    roundRectPath(ctx, padX, curY + 20, W - padX * 2, 540, 26);
+    ctx.fillStyle = isDarkCard ? "#181C24" : theme.surface;
+    ctx.fill();
+    ctx.strokeStyle = theme.rule;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = theme.gold;
+    ctx.font = `700 140px Georgia, serif`;
+    ctx.fillText("“", padX + 38, curY + 148);
+
+    const quoteMain = card.takeaway || bullets[0] || card.heading;
+    ctx.fillStyle = isDarkCard ? theme.darkInk : theme.ink;
+    ctx.font = `700 44px ${fontHeading}`;
+    const qls = wrapMixedText(ctx, quoteMain, W - padX * 2 - 104, 5);
+    let qy = curY + 215;
+    qls.forEach((ql) => {
+      ctx.fillText(ql, padX + 52, qy);
+      qy += 68;
+    });
+
+    if (bullets.length > 1) {
+      let by = curY + 620;
+      ctx.font = `500 32px ${fontBody}`;
+      ctx.fillStyle = isDarkCard ? "rgba(246,228,200,0.85)" : theme.bodyInk;
+      bullets.slice(1, 3).forEach((b) => {
+        const bl = wrapMixedText(ctx, `→  ${b}`, W - padX * 2, 2);
+        bl.forEach((line) => {
+          ctx.fillText(line, padX, by);
+          by += 48;
+        });
+        by += 18;
+      });
+    }
+  } else if (card.layout === "keynote") {
+    // Esther #3 Key Insight Dashed Editorial Note Card (works across ALL 9 creator palettes)
+    const noteItems = bullets.length ? bullets : [card.takeaway || card.heading];
+    noteItems.slice(0, 3).forEach((item, idx) => {
+      if (curY > contentBottomLimit - 140) return;
+      const splitM = item.match(/^([^：:]{2,18})[：:]\s*(.+)$/);
+      const badgeTxt = splitM ? splitM[1] : `KEY NOTE 0${idx + 1}`;
+      const bodyTxt = splitM ? splitM[2] : item;
+
+      ctx.font = `500 33px ${fontBody}`;
+      const lines = wrapMixedText(ctx, bodyTxt, W - padX * 2 - 84, 4);
+      const boxH = Math.max(166, lines.length * 52 + 88);
+
+      ctx.save();
+      roundRectPath(ctx, padX, curY + 18, W - padX * 2, boxH, 20);
+      ctx.fillStyle = isDarkCard ? (idx % 2 === 0 ? "#1C222E" : "#181E28") : (idx % 2 === 0 ? theme.surface : theme.bgAlt);
+      ctx.fill();
+      ctx.setLineDash([12, 8]);
+      ctx.strokeStyle = idx % 2 === 0 ? theme.gold : theme.accent;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+
+      // Floating eyebrow badge overlapping top dashed border
+      ctx.font = `700 25px ${fontBody}`;
+      const bw = ctx.measureText(badgeTxt).width + 32;
+      ctx.fillStyle = isDarkCard ? theme.darkBg : theme.bg;
+      roundRectPath(ctx, padX + 26, curY - 4, bw, 40, 10);
+      ctx.fill();
+      ctx.fillStyle = idx % 2 === 0 ? (isDarkCard ? theme.gold : theme.ink) : (isDarkCard ? theme.gold : theme.accent);
+      ctx.fillText(badgeTxt, padX + 42, curY + 25);
+
+      ctx.font = `500 33px ${fontBody}`;
+      ctx.fillStyle = isDarkCard ? theme.darkInk : theme.bodyInk;
+      lines.forEach((ln, li) => ctx.fillText(ln, padX + 42, curY + 86 + li * 52));
+      curY += boxH + 40;
+    });
+  } else if (card.layout === "steps") {
+    // Numbered Editorial Step Cards (no ugly red dots or left bars!)
+    bullets.forEach((item, idx) => {
+      if (curY > contentBottomLimit - 110) return;
+      ctx.font = `500 34px ${fontBody}`;
+      const lines = wrapMixedText(ctx, item, W - padX * 2 - 148, 3);
+      const cardH = Math.max(122, lines.length * 52 + 52);
+
+      roundRectPath(ctx, padX, curY, W - padX * 2, cardH, 20);
+      ctx.fillStyle = isDarkCard ? "#1C212A" : theme.surface;
+      ctx.fill();
+      ctx.strokeStyle = theme.rule;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      // Number circle pill
+      roundRectPath(ctx, padX + 28, curY + 30, 62, 62, 16);
+      ctx.fillStyle = idx === 0 ? theme.gold : isDarkCard ? "rgba(255,255,255,0.12)" : theme.bgAlt;
+      ctx.fill();
+      ctx.fillStyle = idx === 0 ? "#090304" : isDarkCard ? theme.darkInk : theme.ink;
+      ctx.font = `800 30px ${fontNum}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(String(idx + 1).padStart(2, "0"), padX + 59, curY + 62);
+      ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
+
+      ctx.fillStyle = isDarkCard ? theme.darkInk : theme.bodyInk;
+      ctx.font = `500 34px ${fontBody}`;
+      lines.forEach((ln, li) => {
+        ctx.fillText(ln, padX + 114, curY + 66 + li * 52);
+      });
+
+      curY += cardH + 24;
+    });
+  } else {
+    // Clean Alternating Bento Rows ("points" | "compare" | "dark")
+    bullets.forEach((item, idx) => {
+      if (curY > contentBottomLimit - 100) return;
+      const isAlt = idx % 2 === 1;
+      // Split bold-like lead label before colon if present
+      const splitM = item.match(/^([^：:]{2,18})[：:]\s*(.+)$/);
+      const lead = splitM ? splitM[1] : "";
+      const rest = splitM ? splitM[2] : item;
+
+      ctx.font = `500 34px ${fontBody}`;
+      const bodyLines = wrapMixedText(ctx, rest, W - padX * 2 - 76, lead ? 3 : 4);
+      const cardH = (lead ? 56 : 14) + bodyLines.length * 52 + 44;
+
+      roundRectPath(ctx, padX, curY, W - padX * 2, cardH, 18);
+      if (isDarkCard) {
+        ctx.fillStyle = isAlt ? "#1F2633" : "#181E28";
+      } else {
+        ctx.fillStyle = isAlt ? theme.bgAlt : theme.surface;
+      }
+      ctx.fill();
+      ctx.strokeStyle = theme.rule;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      let ty = curY + 54;
+      if (lead) {
+        ctx.fillStyle = isDarkCard ? theme.gold : theme.ink;
+        ctx.font = `700 34px ${fontBody}`;
+        ctx.fillText(card.layout === "compare" ? `✓ ${lead}` : lead, padX + 36, ty);
+        ty += 52;
+      }
+
+      ctx.fillStyle = isDarkCard ? theme.darkInk : theme.bodyInk;
+      ctx.font = `500 33px ${fontBody}`;
+      bodyLines.forEach((ln) => {
+        ctx.fillText(ln, padX + 36, ty);
+        ty += 52;
+      });
+
+      curY += cardH + 22;
+    });
+  }
+
+  // Optional Bottom Takeaway Highlight Strip
+  const skipTakeawayStd = card.layout === "quote" || (card.layout === "keynote" && (!bullets.length || bullets.includes(card.takeaway)));
+  if (card.takeaway && !skipTakeawayStd) {
+    const tkY = Math.min(Math.max(curY + 12, 1110), 1140);
+    roundRectPath(ctx, padX, tkY, W - padX * 2, 142, 18);
+    ctx.fillStyle = isDarkCard ? "rgba(251, 192, 36, 0.14)" : theme.quoteBg;
+    ctx.fill();
+    ctx.strokeStyle = theme.gold;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = isDarkCard ? theme.gold : theme.ink;
+    ctx.font = `700 24px ${fontBody}`;
+    ctx.fillText("KEY NOTE", padX + 30, tkY + 42);
+
+    ctx.fillStyle = isDarkCard ? theme.darkInk : theme.bodyInk;
+    ctx.font = `600 30px ${fontBody}`;
+    const tkLines = wrapMixedText(ctx, card.takeaway, W - padX * 2 - 60, 2);
+    tkLines.forEach((tl, ti) => ctx.fillText(tl, padX + 30, tkY + 84 + ti * 42));
+  }
+
+  // Consistent Editorial Footer
+  ctx.strokeStyle = theme.rule;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(padX, 1344);
+  ctx.lineTo(W - padX, 1344);
+  ctx.stroke();
+
+  ctx.fillStyle = isDarkCard ? "rgba(246,228,200,0.68)" : theme.muted;
+  ctx.font = `600 24px ${fontNum}`;
+  ctx.fillText(`${authorName} · 思源内容工坊`, padX, 1392);
+  ctx.textAlign = "right";
+  ctx.fillText(`${pageIndex + 1} / ${totalPages}`, W - padX, 1392);
+  ctx.textAlign = "left";
+}
+
+/* ==========================================================================
+   WeChat Official Account Cover Canvas Renderer (2.35:1 Headline / 1:1 Sub)
+   ========================================================================== */
+
+export function renderWeChatCoverCanvas(
+  canvas,
+  { title = "", subtitle = "", kicker = "深度笔记", ratio = "2.35:1", themeKey = "404-editorial", authorName = "创作者", avatarImg = null } = {}
+) {
+  const isSquare = ratio === "1:1";
+  const W = isSquare ? 1080 : 1800;
+  const H = isSquare ? 1080 : 766;
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const theme = CREATOR_THEMES[themeKey] || CREATOR_THEMES["404-editorial"];
+  const fontDisplay = theme.editorialMinimal
+    ? '"PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", sans-serif'
+    : '"STDongGuanTi", "上图东观体", "CooperZhengKai", "汇迹正楷", serif';
+  const fontBody = '"PingFang SC", "Noto Sans CJK SC", "Inter Variable", sans-serif';
+
+  ctx.fillStyle = theme.bg;
+  ctx.fillRect(0, 0, W, H);
+  if (!theme.noGrid) drawSubtleGrid(ctx, W, H, theme.gridLine, 48);
+
+  if (theme.editorialMinimal) {
+    // 404NotBoring Minimalist Pure-White WeChat Cover (zero loud border!)
+    const padX = isSquare ? 96 : 136;
+    const textMaxW = isSquare ? W - padX * 2 : W - padX * 2 - 140;
+    ctx.fillStyle = theme.surface;
+    ctx.fillRect(W - (isSquare ? 0 : 280), 0, isSquare ? 0 : 280, H);
+
+    ctx.font = `700 28px ${fontBody}`;
+    ctx.fillStyle = theme.gold;
+    ctx.fillText(kicker || "查阅笔记 · 404NotBoring", padX, isSquare ? 148 : 118);
+    ctx.fillRect(padX, isSquare ? 162 : 132, 92, 4);
+
+    let curY = isSquare ? 310 : 262;
+    ctx.fillStyle = theme.ink;
+    ctx.font = `700 ${isSquare ? 78 : 84}px ${fontDisplay}`;
+    const tLines = wrapMixedText(ctx, plainTitleFromBracketed(title) || "公众号文章标题", textMaxW, 3);
+    tLines.forEach((tl) => {
+      ctx.fillText(tl, padX, curY);
+      curY += isSquare ? 106 : 112;
+    });
+
+    roundRectPath(ctx, padX, curY - 24, 136, 7, 3.5);
+    ctx.fillStyle = theme.gold;
+    ctx.fill();
+    curY += 46;
+
+    if (subtitle) {
+      ctx.fillStyle = theme.muted;
+      ctx.font = `500 ${isSquare ? 34 : 36}px ${fontBody}`;
+      const sLines = wrapMixedText(ctx, subtitle, textMaxW, 2);
+      sLines.forEach((sl) => {
+        ctx.fillText(sl, padX, curY);
+        curY += 54;
+      });
+    }
+
+    drawSignatureBadge(ctx, padX, H - (isSquare ? 168 : 140), {
+      theme,
+      authorName,
+      authorBio: "404NotBoring · 公众号原创",
+      avatarImg,
+      isDark: false,
+    });
+    return;
+  }
+
+  // Outer Frame
+  const bw = themeKey === "ying-brand" ? 24 : 14;
+  ctx.strokeStyle = theme.coverBorder;
+  ctx.lineWidth = bw;
+  ctx.strokeRect(bw / 2, bw / 2, W - bw, H - bw);
+
+  // Decorative Right Accent Panel on 2.35:1 wide cover (keeps WeChat center-crop safe!)
+  if (!isSquare) {
+    ctx.save();
+    ctx.fillStyle = theme.isDark ? "rgba(255, 255, 255, 0.05)" : "rgba(6, 82, 121, 0.055)";
+    ctx.beginPath();
+    ctx.arc(W - 150, H / 2, 320, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const padX = isSquare ? 96 : 124;
+  const textMaxW = isSquare ? W - padX * 2 : W - padX * 2 - 120;
+
+  // Kicker pill
+  ctx.font = `700 30px ${fontBody}`;
+  const kw = ctx.measureText(kicker || "深度长文").width + 52;
+  roundRectPath(ctx, padX, isSquare ? 132 : 96, kw, 58, 29);
+  ctx.fillStyle = theme.pillBg;
+  ctx.fill();
+  ctx.fillStyle = theme.pillInk;
+  ctx.textBaseline = "middle";
+  ctx.fillText(kicker || "深度长文", padX + 26, (isSquare ? 132 : 96) + 30);
+  ctx.textBaseline = "alphabetic";
+
+  // Main Cover Title
+  let curY = isSquare ? 320 : 272;
+  ctx.fillStyle = theme.ink;
+  ctx.font = `700 ${isSquare ? 82 : 88}px ${fontDisplay}`;
+  const tLines = wrapMixedText(ctx, plainTitleFromBracketed(title) || "公众号文章标题", textMaxW, 3);
+  tLines.forEach((tl) => {
+    ctx.fillText(tl, padX, curY);
+    curY += isSquare ? 114 : 118;
+  });
+
+  // Amber highlight underline
+  roundRectPath(ctx, padX, curY - 14, 156, 12, 6);
+  ctx.fillStyle = theme.gold;
+  ctx.fill();
+  curY += 54;
+
+  // Subtitle
+  if (subtitle) {
+    ctx.fillStyle = theme.bodyInk;
+    ctx.font = `500 ${isSquare ? 38 : 40}px ${fontBody}`;
+    const sLines = wrapMixedText(ctx, subtitle, textMaxW, 2);
+    sLines.forEach((sl) => {
+      ctx.fillText(sl, padX, curY);
+      curY += 58;
+    });
+  }
+
+  // Author Signature Bottom
+  drawSignatureBadge(ctx, padX, H - (isSquare ? 174 : 146), {
+    theme,
+    authorName,
+    authorBio: "微信公众号 · 原创精选",
+    avatarImg,
+    isDark: Boolean(theme.isDark),
+  });
+}
+
+/* ==========================================================================
+   WeChat Official Account Inline-Styled HTML Renderer
+   (100% inline styles so Cmd+C -> Cmd+V into mp.weixin.qq.com preserves style!)
+   ========================================================================== */
+
+function escapeHtmlBasic(str = "") {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export function renderWeChatHtml(title = "", rawMarkdown = "", { themeKey = "404-editorial", authorName = "创作者" } = {}) {
+  const theme = CREATOR_THEMES[themeKey] || CREATOR_THEMES["404-editorial"];
+  const is404 = Boolean(theme.editorialMinimal);
+  const md = cleanSiYuanMarkdown(rawMarkdown);
+  const accent = theme.wxAccent || "#065279";
+  const hi = theme.wxHighlight || "#fbc024";
+  const tint = theme.wxTint || "#f7f5f2";
+  const fontBody = is404
+    ? 'Optima, "LXGW WenKai", "霞鹜文楷", KaiTi, STKaiti, "Songti SC", "PingFang SC", serif'
+    : '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+
+  const footnotes = [];
+  const formatInline = (text) => {
+    let out = escapeHtmlBasic(text);
+    // Links -> WeChat-safe superscript numbered references
+    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, (_, label, url) => {
+      footnotes.push({ label, url });
+      const idx = footnotes.length;
+      return `<span style="color:${accent};border-bottom:1px solid ${accent};padding-bottom:1px;">${label}</span><sup style="color:${accent};font-size:11px;font-weight:700;">[${idx}]</sup>`;
+    });
+    if (is404) {
+      // 404NotBoring signature inline term pill (#FFF5E3 / #9B6E23) & half-height amber marker
+      out = out.replace(/`([^`]+)`/g, `<span style="color:#9B6E23;background-color:#FFF5E3;padding:2px 5px;border-radius:3px;">$1</span>`);
+      out = out.replace(/==([^=]+)==/g, `<span style="font-weight:700;color:#3A3A3A;background:linear-gradient(transparent 55%,rgba(251,192,36,0.55) 55%);">$1</span>`);
+      out = out.replace(/\*\*([^*]+)\*\*/g, `<strong style="color:#3A3A3A;font-weight:700;background:linear-gradient(transparent 58%,rgba(251,192,36,0.45) 58%);">$1</strong>`);
+      out = out.replace(/\*([^*]+)\*/g, `<em style="color:#7A8694;">$1</em>`);
+      return out;
+    }
+    // Inline code
+    out = out.replace(/`([^`]+)`/g, `<code style="background:#edf2f5;color:${accent};padding:2px 6px;border-radius:4px;font-size:13.5px;font-family:Menlo,Consolas,monospace;">$1</code>`);
+    // Highlight ==text==
+    out = out.replace(/==([^=]+)==/g, `<span style="background:rgba(251,192,36,0.34);padding:1px 4px;border-radius:3px;">$1</span>`);
+    // Bold
+    out = out.replace(/\*\*([^*]+)\*\*/g, `<strong style="color:${accent};font-weight:700;">$1</strong>`);
+    // Italic
+    out = out.replace(/\*([^*]+)\*/g, `<em style="color:#4b5c66;">$1</em>`);
+    return out;
+  };
+
+  const lines = md.split("\n");
+  const blocks = [];
+  let i = 0;
+  let inList = null; // "ul" | "ol"
+  let listItems = [];
+  let h2Seq = 0;
+  let leadSummary = "";
+
+  const flushList = () => {
+    if (!inList || !listItems.length) return;
+    const tag = inList;
+    const itemsHtml = listItems
+      .map((item, idx) =>
+        tag === "ol"
+          ? `<li style="margin:${is404 ? "8px 0" : "6px 0"};line-height:${is404 ? "1.92" : "1.82"};color:${is404 ? "#666666" : "#223038"};"><span style="color:${accent};font-weight:700;margin-right:6px;">${idx + 1}.</span>${formatInline(item)}</li>`
+          : `<li style="margin:${is404 ? "8px 0" : "6px 0"};line-height:${is404 ? "1.92" : "1.82"};color:${is404 ? "#666666" : "#223038"};">${formatInline(item)}</li>`
+      )
+      .join("");
+    blocks.push(
+      `<${tag} style="margin:${is404 ? "0 22px 22px" : "12px 0 16px"};padding-left:${tag === "ol" ? "4px" : "22px"};list-style:${tag === "ol" ? "none" : "disc"};">${itemsHtml}</${tag}>`
+    );
+    inList = null;
+    listItems = [];
+  };
+
+  while (i < lines.length) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+
+    if (!trimmed) {
+      flushList();
+      i++;
+      continue;
+    }
+
+    // Fenced code block (404NotBoring uses calm warm-stone #F7F5F2 box; other themes use macOS dark panel)
+    if (trimmed.startsWith("```")) {
+      flushList();
+      const lang = trimmed.slice(3).trim() || "code";
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      i++;
+      if (is404) {
+        blocks.push(
+          `<section style="margin:0 22px 22px;padding:14px 16px;background-color:#F7F5F2;border-radius:4px;font-size:13.5px;line-height:1.8;letter-spacing:0.4px;color:#3A3A3A;">` +
+            `<pre style="margin:0;white-space:pre-wrap;word-break:break-word;font-family:Menlo,Consolas,monospace;font-size:13px;color:#3A3A3A;">${escapeHtmlBasic(codeLines.join("\n"))}</pre>` +
+          `</section>`
+        );
+      } else {
+        blocks.push(
+          `<section style="margin:18px 0;border-radius:10px;overflow:hidden;background:#1a1b26;box-shadow:0 6px 18px rgba(0,0,0,0.12);">` +
+            `<section style="background:#2d2d3a;padding:8px 14px;display:flex;align-items:center;justify-content:space-between;">` +
+              `<span style="letter-spacing:4px;font-size:12px;"><span style="color:#ff5f56;">●</span><span style="color:#ffbd2e;">●</span><span style="color:#27c93f;">●</span></span>` +
+              `<span style="color:#9aa5ce;font-size:11px;font-family:Menlo,Consolas,monospace;">${escapeHtmlBasic(lang)}</span>` +
+            `</section>` +
+            `<pre style="margin:0;padding:14px 16px;overflow-x:auto;color:#c0caf5;font-size:13px;line-height:1.72;font-family:Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word;">${escapeHtmlBasic(codeLines.join("\n"))}</pre>` +
+          `</section>`
+        );
+      }
+      continue;
+    }
+
+    // Markdown Table
+    if (trimmed.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|/.test(lines[i + 1])) {
+      flushList();
+      const parseCells = (row) => row.replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const headers = parseCells(trimmed);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim().includes("|")) {
+        rows.push(parseCells(lines[i].trim()));
+        i++;
+      }
+      const thHtml = headers
+        .map((h) => `<th style="padding:9px 11px;background:${is404 ? "#F7F5F2" : tint};color:${accent};font-weight:700;border:1px solid ${is404 ? "#E6E0D6" : "#d9d6cc"};text-align:left;font-size:13.5px;">${formatInline(h)}</th>`)
+        .join("");
+      const trHtml = rows
+        .map(
+          (r) =>
+            `<tr>${r.map((c, ci) => `<td style="padding:9px 11px;border:1px solid ${is404 ? "#ECE8E0" : "#e4e1d7"};color:${is404 ? (ci === 0 ? "#3A3A3A" : "#666666") : "#223038"};font-weight:${is404 && ci === 0 ? "600" : "400"};font-size:13.5px;line-height:1.7;">${formatInline(c)}</td>`).join("")}</tr>`
+        )
+        .join("");
+      blocks.push(
+        `<section style="margin:${is404 ? "0 22px 24px" : "16px 0"};overflow-x:auto;">` +
+          `<table style="width:100%;border-collapse:collapse;font-size:14px;"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table>` +
+        `</section>`
+      );
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^---+$/.test(trimmed)) {
+      flushList();
+      blocks.push(
+        is404
+          ? `<section style="margin:32px 22px;border-top:1px solid #EEEEEE;"></section>`
+          : `<section style="width:72px;height:2px;background:${hi};margin:26px auto;border-radius:2px;"></section>`
+      );
+      i++;
+      continue;
+    }
+
+    // Headings
+    const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      flushList();
+      const lvl = hMatch[1].length;
+      const hTxt = hMatch[2].trim();
+      if (lvl === 1) {
+        blocks.push(
+          `<h1 style="margin:${is404 ? "28px 22px 16px" : "24px 0 14px"};padding-bottom:8px;border-bottom:${is404 ? "1px solid #EEEEEE" : `2px solid ${hi}`};font-size:${is404 ? "22px" : "21px"};font-weight:700;color:${is404 ? "#3A3A3A" : accent};line-height:1.45;">${formatInline(hTxt)}</h1>`
+        );
+      } else if (lvl === 2) {
+        h2Seq++;
+        if (is404) {
+          const cleanH2 = hTxt.replace(/^[一二三四五六七八九十\d]+[、.．]\s*/, "");
+          const seqStr = String(h2Seq).padStart(2, "0");
+          blocks.push(
+            `<section style="margin:46px 22px 20px;text-align:left;">` +
+              `<h2 style="margin:0;font-size:19.5px;line-height:1.5;font-weight:700;color:#3A3A3A;">` +
+                `<span style="margin-right:10px;color:#065279;font-weight:900;">${seqStr}</span>` +
+                `<span style="background:linear-gradient(#FFFFFF 60%,#FBC024 30%);">${formatInline(cleanH2)}</span>` +
+              `</h2>` +
+            `</section>`
+          );
+        } else {
+          blocks.push(
+            `<h2 style="margin:28px 0 12px;padding:4px 0 6px;border-bottom:1px solid #e2ddd2;font-size:18px;font-weight:700;color:${accent};line-height:1.45;">` +
+              `<span style="display:inline-block;width:6px;height:16px;background:${hi};border-radius:3px;margin-right:8px;vertical-align:-2px;"></span>${formatInline(hTxt)}` +
+            `</h2>`
+          );
+        }
+      } else {
+        blocks.push(
+          `<h3 style="margin:${is404 ? "24px 22px 12px" : "20px 0 10px"};font-size:16px;font-weight:700;color:${is404 ? "#9B6E23" : accent};line-height:1.5;">${formatInline(hTxt)}</h3>`
+        );
+      }
+      i++;
+      continue;
+    }
+
+    // Blockquote
+    if (trimmed.startsWith(">")) {
+      flushList();
+      const qLines = [];
+      while (i < lines.length && lines[i].trim().startsWith(">")) {
+        qLines.push(lines[i].trim().replace(/^>\s?/, ""));
+        i++;
+      }
+      // In 404NotBoring mode, the very first top blockquote becomes the muted lead intro summary under H1!
+      if (is404 && !blocks.length && !leadSummary) {
+        leadSummary = qLines.join(" ");
+        continue;
+      }
+      if (is404) {
+        blocks.push(
+          `<section style="margin:30px 22px 32px;padding:6px 0 6px 18px;border-left:3px solid #FBC024;">` +
+            `<p style="margin:0 0 6px;color:#065279;font-size:12px;font-weight:700;letter-spacing:2px;">Key Insight</p>` +
+            `<p style="margin:0;color:#3A3A3A;font-size:16px;font-weight:700;line-height:1.75;">${qLines.map(formatInline).join("<br/>")}</p>` +
+          `</section>`
+        );
+      } else {
+        blocks.push(
+          `<blockquote style="margin:16px 0;padding:12px 16px;background:${tint};border-left:3px solid ${accent};border-radius:0 8px 8px 0;color:#2b3d46;font-size:14.5px;line-height:1.8;">${qLines.map(formatInline).join("<br/>")}</blockquote>`
+        );
+      }
+      continue;
+    }
+
+    // Unordered list
+    if (/^[-*+]\s+/.test(trimmed)) {
+      if (inList && inList !== "ul") flushList();
+      inList = "ul";
+      listItems.push(trimmed.replace(/^[-*+]\s+/, ""));
+      i++;
+      continue;
+    }
+
+    // Ordered list
+    if (/^\d+\.\s+/.test(trimmed)) {
+      if (inList && inList !== "ol") flushList();
+      inList = "ol";
+      listItems.push(trimmed.replace(/^\d+\.\s+/, ""));
+      i++;
+      continue;
+    }
+
+    // Normal paragraph
+    flushList();
+    blocks.push(
+      is404
+        ? `<p style="margin:0 22px 22px;font-size:15.5px;line-height:1.95;color:#666666;letter-spacing:0.8px;">${formatInline(trimmed)}</p>`
+        : `<p style="margin:12px 0;font-size:15.5px;line-height:1.86;color:#223038;letter-spacing:0.03em;text-align:justify;">${formatInline(trimmed)}</p>`
+    );
+    i++;
+  }
+  flushList();
+
+  // Append automatic WeChat footnote links block
+  if (footnotes.length) {
+    const fnRows = footnotes
+      .map(
+        (fn, idx) =>
+          `<p style="margin:4px 0;font-size:12.5px;color:#7A8694;word-break:break-all;">[${idx + 1}] ${escapeHtmlBasic(fn.label)}：${escapeHtmlBasic(fn.url)}</p>`
+      )
+      .join("");
+    blocks.push(
+      `<section style="margin:${is404 ? "28px 22px 0" : "28px 0 0"};padding-top:14px;border-top:1px dashed ${is404 ? "#E6E0D6" : "#d4d0c5"};">` +
+        `<p style="margin:0 0 6px;font-size:13px;font-weight:700;color:${accent};">参考链接</p>${fnRows}` +
+      `</section>`
+    );
+  }
+
+  // Brand footer card
+  if (is404) {
+    blocks.push(
+      `<section style="margin:56px 22px 32px;padding:28px 0 0;border-top:1px solid #EEEEEE;">` +
+        `<p style="margin:0 0 4px;color:#065279;font-size:15px;font-weight:700;">${escapeHtmlBasic(authorName || "创作者")}</p>` +
+        `<p style="margin:0;color:#999999;font-size:12px;line-height:1.7;">高校青年教师 · 每天学一点 AI、用一点 AI</p>` +
+        `<p style="margin:16px 0 0;color:#3A3A3A;font-size:16px;font-weight:700;">愿你我都成为发光发热之人！</p>` +
+      `</section>`
+    );
+  } else {
+    blocks.push(
+      `<section style="margin-top:30px;padding:14px 16px;background:${tint};border-radius:10px;border:1px solid rgba(6,82,121,0.14);text-align:center;">` +
+        `<p style="margin:0;font-size:13.5px;font-weight:700;color:${accent};">文 / ${escapeHtmlBasic(authorName || "创作者")}</p>` +
+        `<p style="margin:5px 0 0;font-size:12.5px;color:#5a6b73;">如果这篇笔记对你有启发，欢迎点个「赞」与「在看」，转发给需要的朋友。</p>` +
+      `</section>`
+    );
+  }
+
+  const cleanHeaderTitle = title ? plainTitleFromBracketed(title) : "";
+  const headerHtml = cleanHeaderTitle
+    ? is404
+      ? `<section style="margin:28px 22px 34px;padding:0 0 24px;border-bottom:1px solid #EEEEEE;">` +
+          `<p style="margin:0 0 10px;color:#065279;font-size:12px;font-weight:700;letter-spacing:4px;">查阅笔记</p>` +
+          `<h1 style="margin:0;color:#3A3A3A;font-size:25px;line-height:1.5;font-weight:700;">${escapeHtmlBasic(cleanHeaderTitle)}</h1>` +
+          (leadSummary ? `<p style="margin:14px 0 0;color:#999999;font-size:14px;line-height:1.8;">${escapeHtmlBasic(leadSummary)}</p>` : "") +
+        `</section>`
+      : `<section style="margin-bottom:20px;padding-bottom:12px;border-bottom:1.5px solid #e4dfd2;">` +
+          `<p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:0.08em;color:${accent};">YING 原创笔记</p>` +
+          `<h1 style="margin:0;font-size:22px;font-weight:700;color:#14232b;line-height:1.42;">${escapeHtmlBasic(cleanHeaderTitle)}</h1>` +
+        `</section>`
+    : "";
+
+  return is404
+    ? `<section style="max-width:677px;margin:0 auto;padding:8px 0;background-color:#FFFFFF;color:#666666;font-family:${fontBody};font-size:15.5px;line-height:1.95;letter-spacing:0.8px;">${headerHtml}${blocks.join("")}</section>`
+    : `<section style="max-width:680px;margin:0 auto;padding:18px 16px;background:${theme.wxBg};font-family:${fontBody};color:#223038;">${headerHtml}${blocks.join("")}</section>`;
+}
+
+/* ==========================================================================
+   Zero-Dependency Pure-JS Standard PKZIP Builder (STORE Method + CRC32)
+   Packs multiple PNG Uint8Arrays into ONE standard .zip file offline!
+   ========================================================================== */
+
+const ZIP_CRC_TABLE = (() => {
+  const tbl = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    tbl[i] = c >>> 0;
+  }
+  return tbl;
+})();
+
+function crc32Bytes(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    c = ZIP_CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+export function buildZipBytes(files = []) {
+  const enc = new TextEncoder();
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const file of files) {
+    const nameBytes = enc.encode(file.name);
+    const data = file.bytes instanceof Uint8Array ? file.bytes : new Uint8Array(file.bytes);
+    const crc = crc32Bytes(data);
+    const size = data.length;
+
+    // Local File Header (30 bytes + filename)
+    const lh = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034b50, true); // local header signature
+    lv.setUint16(4, 20, true);         // version needed
+    lv.setUint16(6, 0x0800, true);     // UTF-8 filename flag
+    lv.setUint16(8, 0, true);          // compression method: STORE (0)
+    lv.setUint16(10, 0, true);         // mod time
+    lv.setUint16(12, 0, true);         // mod date
+    lv.setUint32(14, crc, true);       // crc-32
+    lv.setUint32(18, size, true);      // compressed size
+    lv.setUint32(22, size, true);      // uncompressed size
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+    lh.set(nameBytes, 30);
+
+    localParts.push(lh, data);
+
+    // Central Directory Header (46 bytes + filename)
+    const ch = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(ch.buffer);
+    cv.setUint32(0, 0x02014b50, true); // central dir signature
+    cv.setUint16(4, 20, true);         // version made by
+    cv.setUint16(6, 20, true);         // version needed
+    cv.setUint16(8, 0x0800, true);     // UTF-8 flag
+    cv.setUint16(10, 0, true);         // STORE
+    cv.setUint16(12, 0, true);
+    cv.setUint16(14, 0, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, size, true);
+    cv.setUint32(24, size, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);    // relative offset of local header
+    ch.set(nameBytes, 46);
+
+    centralParts.push(ch);
+    offset += lh.length + data.length;
+  }
+
+  const centralSize = centralParts.reduce((s, p) => s + p.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);          // EOCD signature
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, files.length, true);
+  ev.setUint16(10, files.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  const totalSize = offset + centralSize + eocd.length;
+  const out = new Uint8Array(totalSize);
+  let pos = 0;
+  for (const p of localParts) { out.set(p, pos); pos += p.length; }
+  for (const p of centralParts) { out.set(p, pos); pos += p.length; }
+  out.set(eocd, pos);
+  return out;
+}

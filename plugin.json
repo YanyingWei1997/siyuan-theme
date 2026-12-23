@@ -1,0 +1,46 @@
+{
+  "name": "siyuan-plugin-carrot-home",
+  "author": "YanyingWei1997",
+  "url": "https://github.com/YanyingWei1997/siyuan-theme",
+  "version": "2.6.0",
+  "minAppVersion": "3.5.0",
+  "backends": [
+    "all"
+  ],
+  "frontends": [
+    "all"
+  ],
+  "disabledInPublish": true,
+  "displayName": {
+    "default": "SiYuan Academic & Personal Workbench",
+    "zh-CN": "思源全能工作台 · 主页"
+  },
+  "description": {
+    "default": "A SiYuan-native multi-module workbench homepage integrating Notebook Organization, Zotero Deep Literature Reading, Research Proposal Writing & Prompt Studio, Research Grants Compliance, Personal Accounting with Reimbursement Sync, Project Receivables, and Xiaohongshu/WeChat Creator Studio.",
+    "zh-CN": "专为思源笔记打造的一体化个人与科研工作台：涵盖智能笔记本整理、Zotero 文献精读、课题基金写作与三栏批注 AI 工作台、科研经费材料保障、个人记账与报销联动、货款回收及小红书/公众号图文内容工坊。"
+  },
+  "readme": {
+    "default": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
+  "funding": {
+    "custom": []
+  },
+  "keywords": [
+    "homepage",
+    "dashboard",
+    "workbench",
+    "academic",
+    "zotero",
+    "grant",
+    "accounting",
+    "pomodoro",
+    "creator",
+    "主页",
+    "工作台",
+    "科研",
+    "文献阅读",
+    "记账",
+    "课题写作"
+  ]
+}

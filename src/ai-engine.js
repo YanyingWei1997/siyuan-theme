@@ -1,0 +1,1317 @@
+/* Dual-Mode AI Engine:
+   1. Real LLM (OpenAI-compatible via SiYuan /api/network/forwardProxy — zero CORS!)
+   2. Built-in Zero-Config Chinese Local NLP Fallback (works out of the box even before API key setup) */
+
+import { todayISO, addDaysISO } from "./utils/date.js";
+import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, ACCOUNTS, uid } from "./store.js";
+import { createMaterialsForCategory, autoTickMaterialsFromText } from "./grant-compliance.js";
+import { detectReimburseInfo, normalizeReimburseStatus } from "./accounting-engine.js";
+import { parseMarkdownToXhsDeck, cleanSiYuanMarkdown } from "./creator-engine.js";
+
+export const AI_PROVIDER_PRESETS = [
+  {
+    key: "deepseek",
+    label: "DeepSeek",
+    apiUrl: "https://api.deepseek.com/v1",
+    modelPlaceholder: "deepseek-chat",
+  },
+  {
+    key: "minimax",
+    label: "MiniMax",
+    apiUrl: "https://api.minimaxi.com/v1",
+    modelPlaceholder: "MiniMax-M4",
+  },
+  {
+    key: "zhipu",
+    label: "智谱 GLM",
+    apiUrl: "https://open.bigmodel.cn/api/paas/v4",
+    modelPlaceholder: "glm-4.5",
+  },
+  {
+    key: "moonshot",
+    label: "Kimi / Moonshot",
+    apiUrl: "https://api.moonshot.cn/v1",
+    modelPlaceholder: "kimi-k2-0711-preview",
+  },
+  {
+    key: "openai",
+    label: "OpenAI / 兼容中转",
+    apiUrl: "https://api.openai.com/v1",
+    modelPlaceholder: "gpt-4o-mini",
+  },
+  {
+    key: "ollama",
+    label: "本地 Ollama",
+    apiUrl: "http://127.0.0.1:11434/v1",
+    modelPlaceholder: "qwen2.5:7b",
+  },
+];
+
+function stripThinkAndFences(raw) {
+  let s = String(raw || "").trim();
+  s = s.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) s = fence[1].trim();
+  return s;
+}
+
+function safeParseJson(raw) {
+  const cleaned = stripThinkAndFences(raw);
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const startObj = cleaned.indexOf("{");
+    const startArr = cleaned.indexOf("[");
+    let start = -1;
+    let end = -1;
+    if (startArr >= 0 && (startObj < 0 || startArr < startObj)) {
+      start = startArr;
+      end = cleaned.lastIndexOf("]");
+    } else if (startObj >= 0) {
+      start = startObj;
+      end = cleaned.lastIndexOf("}");
+    }
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(cleaned.slice(start, end + 1));
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+/* ===== Smart Chinese Local NLP Helpers (Fallback & Instant Offline Parsing) ===== */
+function parseChineseAmount(text) {
+  const wanMatch = text.match(/(\d+(?:\.\d+)?)\s*万/);
+  if (wanMatch) return Math.round(Number(wanMatch[1]) * 10000 * 100) / 100;
+  const numMatch = text.match(/(?:¥|￥|人民币|金额[:：]?\s*)?(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:元|块|rmb|RMB)?/);
+  if (numMatch) {
+    const val = Number(numMatch[1].replace(/,/g, ""));
+    if (!Number.isNaN(val) && val > 0) return val;
+  }
+  return 0;
+}
+
+function parseChineseDate(text, defaultDate = todayISO()) {
+  const today = todayISO();
+  const iso = text.match(/(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+  if (iso) {
+    return `${iso[1]}-${String(iso[2]).padStart(2, "0")}-${String(iso[3]).padStart(2, "0")}`;
+  }
+  const md = text.match(/(\d{1,2})月(\d{1,2})[日号]?/);
+  if (md) {
+    const y = new Date().getFullYear();
+    return `${y}-${String(md[1]).padStart(2, "0")}-${String(md[2]).padStart(2, "0")}`;
+  }
+  if (/前天/.test(text)) return addDaysISO(today, -2);
+  if (/昨天|昨日/.test(text)) return addDaysISO(today, -1);
+  if (/后天/.test(text)) return addDaysISO(today, 2);
+  if (/明天|明日/.test(text)) return addDaysISO(today, 1);
+  if (/下周/.test(text)) return addDaysISO(today, 7);
+  if (/今天|今日/.test(text)) return today;
+
+  const wdMap = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7 };
+  const wdM = text.match(/(?:本周|这周|周|星期)([一二三四五六日天])/);
+  if (wdM) {
+    const target = wdMap[wdM[1]];
+    const now = new Date();
+    const cur = now.getDay() === 0 ? 7 : now.getDay();
+    let delta = target - cur;
+    if (delta < 0) delta += 7;
+    return addDaysISO(today, delta);
+  }
+  return defaultDate;
+}
+
+function detectAccount(text) {
+  for (const acc of ACCOUNTS) {
+    if (text.includes(acc)) return acc;
+  }
+  if (/刷卡|储蓄卡|信用卡|招行|工行|建行|农行|中行/.test(text)) return "银行卡";
+  return "微信";
+}
+
+function detectAccountingCategory(text, type) {
+  if (type === "income") {
+    if (/工资|薪资|津贴|绩效|补贴/.test(text)) return "工资津贴";
+    if (/课时|上课|授课|讲座|培训/.test(text)) return "课时与授课";
+    if (/审稿|稿费|劳务|科研|评审/.test(text)) return "科研劳务/稿费";
+    if (/咨询|项目|尾款|顾问/.test(text)) return "项目咨询";
+    if (/理财|分红|利息|基金/.test(text)) return "理财收益";
+    return "其他收入";
+  }
+  if (/饭|餐|吃|咖啡|拿铁|奶茶|外卖|早餐|午餐|晚餐|夜宵|水果|超市|面包|烧烤|火锅/.test(text)) return "餐饮美食";
+  if (/ai|gpt|claude|会员|订阅|软件|服务器|域名|数据|wind|csmar|云盘|打印|复印|论文/i.test(text)) return "科研与软件";
+  if (/书|教材|课程|专栏|网课|培训|学习|文具/.test(text)) return "书籍与学习";
+  if (/车|打车|滴滴|高铁|火车|机票|地铁|公交|加油|停车|出行/.test(text)) return "交通出行";
+  if (/水电|物业|房租|话费|宽带|燃气|网费/.test(text)) return "居家水电";
+  if (/红包|礼金|送礼|请客|聚餐/.test(text)) return "人情往来";
+  if (/电影|旅游|游戏|健身|运动|门票/.test(text)) return "休闲娱乐";
+  if (/买|淘宝|京东|拼多多|日用|衣服|鞋|护肤/.test(text)) return "日用购物";
+  return "其他支出";
+}
+
+export function localParseAccountingBatch(rawText) {
+  const chunks = String(rawText || "")
+    .split(/[\n；;，,]+/)
+    .map((s) => s.trim())
+    .filter((s) => /\d/.test(s));
+
+  const items = [];
+  for (const line of chunks) {
+    const type = /^(收|入账|收入)|收到|进账|工资|课酬|稿费|审稿费|补贴|奖金|退税/.test(line) ? "income" : "expense";
+    const amount = parseChineseAmount(line);
+    if (!amount) continue;
+    const account = detectAccount(line);
+    const date = parseChineseDate(line, todayISO());
+    const category = detectAccountingCategory(line, type);
+    const reimb = type === "income" ? { reimburseStatus: "none", invoiceReady: false } : detectReimburseInfo(line, account);
+    const note = line
+      .replace(/^(支出|收入|支|收|记账|记一笔)\s*/i, "")
+      .replace(/(?:¥|￥)?\d+(?:,\d{3})*(?:\.\d{1,2})?\s*(?:万元|万|元|块)?/g, "")
+      .replace(/(微信|支付宝|银行卡|公务卡|现金)/g, "")
+      .replace(/(今天|昨天|前天|明天|20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}[日号]?|\d{1,2}月\d{1,2}[日号]?)/g, "")
+      .replace(/(可报销|待报销|已报销|报销中|可报账|待报账|已报账|有发票|已开票|电子发票|待开票)/g, "")
+      .replace(/\s+/g, " ")
+      .trim() || category;
+
+    items.push({
+      type,
+      amount,
+      category,
+      account,
+      date,
+      note,
+      reimburseStatus: reimb.reimburseStatus,
+      invoiceReady: reimb.invoiceReady,
+    });
+  }
+  return items;
+}
+
+export function localParseLiterature(rawText) {
+  const text = String(rawText || "").trim();
+  const out = {
+    title: "",
+    authors: "",
+    journal: "",
+    year: "",
+    status: "to_read",
+    method: "",
+    rating: 4,
+    tags: "",
+    takeaway: "",
+  };
+
+  // BibTeX detection
+  if (/@\w+\s*\{/.test(text)) {
+    const pick = (field) => {
+      const m = text.match(new RegExp(`${field}\\s*=\\s*[{\"]([^}\"]+)[}\"]`, "i"));
+      return m ? m[1].replace(/[{}]/g, "").trim() : "";
+    };
+    out.title = pick("title");
+    out.authors = pick("author");
+    out.journal = pick("journal") || pick("booktitle");
+    out.year = pick("year");
+  } else {
+    const yearM = text.match(/\b(199\d|20[0-3]\d)\b/);
+    if (yearM) out.year = yearM[1];
+
+    // GB/T 7714 pattern: Author. Title[J]. Journal, Year...
+    const gb = text.match(/^([^.\n]+)\.\s*([^[\n]+)\[[A-Z]+\]\.\s*([^,，\n]+)/);
+    if (gb) {
+      out.authors = gb[1].trim();
+      out.title = gb[2].trim();
+      out.journal = gb[3].trim();
+    } else {
+      // Quoted / book-mark title《...》
+      const bookM = text.match(/《([^》]+)》/);
+      if (bookM) out.title = bookM[1].trim();
+      else {
+        const firstLine = text.split(/\r?\n/)[0].replace(/^#+\s*/, "").replace(/^读\s+/, "").trim();
+        out.title = firstLine.slice(0, 80);
+      }
+
+      const journals = ["经济研究", "管理世界", "经济学(季刊)", "经济学季刊", "金融研究", "中国工业经济", "世界经济", "数量经济技术经济研究", "中国社会科学", "会计研究", "统计研究", "AER", "QJE", "JPE", "Econometrica", "JFE", "JF", "RFS", "REStat", "Journal of Financial Economics", "Management Science", "MIS Quarterly"];
+      for (const j of journals) {
+        if (text.toLowerCase().includes(j.toLowerCase())) {
+          out.journal = j;
+          break;
+        }
+      }
+    }
+  }
+
+  // Extract common empirical / CS methods
+  const methodList = ["Staggered DID", "双重差分", "DID", "工具变量", "IV", "RDD", "断点回归", "合成控制", "PSM", "ARMA-GARCH", "GARCH", "空间面板", "面板固定效应", "中介效应", "调节效应", "结构方程", "随机实验", "RCT", "机器学习", "LLM", "大语言模型"];
+  const foundMethods = methodList.filter((m) => text.toLowerCase().includes(m.toLowerCase()));
+  if (foundMethods.length) out.method = [...new Set(foundMethods)].slice(0, 3).join(" + ");
+
+  // Extract takeaway sentence if explicitly mentioned
+  const takeawayM = text.match(/(?:结论|发现|核心观点|主要发现|takeaway)[:：是]?\s*([^\n。！？]+[。！？]?)/i);
+  if (takeawayM) out.takeaway = takeawayM[1].trim();
+  else if (text.length > 60) {
+    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 18 && !l.startsWith("@"));
+    if (lines.length > 1) out.takeaway = lines[lines.length - 1].slice(0, 120);
+  }
+
+  if (/已引用|引用/.test(text)) out.status = "cited";
+  else if (/读完|已读/.test(text)) out.status = "done";
+  else if (/精读|在读/.test(text)) out.status = "reading";
+
+  return out;
+}
+
+export function localParseGrantExpense(rawText, grants = []) {
+  const text = String(rawText || "").trim();
+  const amount = parseChineseAmount(text);
+  const date = parseChineseDate(text, todayISO());
+
+  // Match grant by name/source/code keyword
+  let matchedGrant = grants[0] || null;
+  for (const g of grants) {
+    const keys = [g.name, g.source, g.code].filter(Boolean);
+    if (keys.some((k) => k.length >= 2 && (text.includes(k) || text.includes(k.slice(0, 4))))) {
+      matchedGrant = g;
+      break;
+    }
+  }
+
+  let categoryId = matchedGrant?.categories?.[0]?.id || "";
+  if (matchedGrant?.categories?.length) {
+    const rules = [
+      [/差旅|高铁|火车|机票|住宿|酒店|打车|滴滴|调研/, /差旅|调研/],
+      [/数据|csmar|wind|书|图书|资料|文献|问卷/i, /资料|数据/],
+      [/版面|审稿|出版|印刷|翻译|润色/, /出版|版面/],
+      [/劳务|助研|咨询|专家|评审/, /劳务|咨询/],
+      [/设备|电脑|软件|算力|gpu|服务器/i, /设备|软件/],
+      [/会议|会务|注册费/, /会议|其他/],
+    ];
+    for (const [textRe, catRe] of rules) {
+      if (textRe.test(text)) {
+        const hit = matchedGrant.categories.find((c) => catRe.test(c.name));
+        if (hit) { categoryId = hit.id; break; }
+      }
+    }
+  }
+
+  const status = /已报销|已到账/.test(text) ? "reimbursed" : /审核中|已提交/.test(text) ? "reviewing" : "pending";
+  const cleanTitle = text
+    .replace(/^(报销|经费|支出)\s*/i, "")
+    .replace(/(?:¥|￥)?\d+(?:,\d{3})*(?:\.\d{1,2})?\s*(?:万元|万|元|块)?/g, "")
+    .replace(/(今天|昨天|前天|20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}[日号]?)/g, "")
+    .replace(/(待报销|已报销|报销中|审核中)/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 48) || "经费支出";
+
+  return {
+    grantId: matchedGrant?.id || "",
+    categoryId,
+    title: cleanTitle,
+    amount,
+    date,
+    status,
+    note: text.length > 48 ? text.slice(0, 120) : "",
+  };
+}
+
+export function localParseGrantProject(rawText) {
+  const text = String(rawText || "").trim();
+  const totalBudget = parseChineseAmount(text) || 50000;
+  const codeM = text.match(/\b([A-Z]{1,6}\d{2,4}[-_]?[A-Z0-9]{2,8}|\d{2,4}[A-Z]{2,6}\d{2,6})\b/);
+  const sourceList = ["国家社科基金", "国家自然科学基金", "国社科", "国自然", "教育部人文社科", "省哲社", "省社科", "省自然科学基金", "校级教改", "横向课题"];
+  const source = sourceList.find((s) => text.includes(s)) || "科研项目";
+  const titleM = text.match(/《([^》]+)》/) || text.match(/[“"]([^”"]+)[”"]/);
+  const name = titleM ? titleM[1] : text.split(/[，,。\n]/)[0].slice(0, 48);
+  const dates = [...text.matchAll(/(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/g)].map(
+    (m) => `${m[1]}-${String(m[2]).padStart(2, "0")}-${String(m[3]).padStart(2, "0")}`
+  );
+  return {
+    name: name || "新科研课题",
+    code: codeM ? codeM[1] : "",
+    source,
+    totalBudget,
+    startDate: dates[0] || todayISO(),
+    endDate: dates[1] || addDaysISO(todayISO(), 365),
+  };
+}
+
+export function localParseReceivable(rawText) {
+  const text = String(rawText || "").trim();
+  const totalAmount = parseChineseAmount(text) || 10000;
+  const today = todayISO();
+
+  const clientM = text.match(/(?:客户|甲方|与|跟|给)([\u4e00-\u9fa5A-Za-z0-9]{2,18}?)(?:签|合作|项目|合同|内训|咨询|开发|，|,|\s)/);
+  const client = clientM ? clientM[1] : "";
+  const titleM = text.match(/《([^》]+)》/) || text.match(/(?:签了|签约|合同|项目)[:：]?\s*([\u4e00-\u9fa5A-Za-z0-9\s]{3,26}?)(?:，|,|。|总价|金额|合同额|$)/);
+  const projectName = titleM ? titleM[1].trim() : text.split(/[，,。\n]/)[0].slice(0, 32);
+
+  // Extract percentage splits like 40% / 30% / 30% or 50% / 50%
+  const pctMatches = [...text.matchAll(/(\d{1,3})\s*%/g)].map((m) => Number(m[1])).filter((n) => n > 0 && n <= 100);
+  let installments = [];
+  if (pctMatches.length >= 2 && pctMatches.reduce((a, b) => a + b, 0) <= 105) {
+    const names = pctMatches.length === 2 ? ["首付款", "尾款"] : ["首付款", "中期款", "结题尾款", "质保金"];
+    installments = pctMatches.map((pct, i) => ({
+      id: uid("inst"),
+      label: `${names[i] || `第${i + 1}期`} (${pct}%)`,
+      amount: Math.round((totalAmount * pct) / 100),
+      dueDate: addDaysISO(today, i * 30),
+      paidDate: "",
+      status: "pending",
+    }));
+  } else if (pctMatches.length === 1 && pctMatches[0] < 100) {
+    const p1 = pctMatches[0];
+    const p2 = 100 - p1;
+    installments = [
+      { id: uid("inst"), label: `首付款 (${p1}%)`, amount: Math.round((totalAmount * p1) / 100), dueDate: today, paidDate: "", status: "pending" },
+      { id: uid("inst"), label: `尾款 (${p2}%)`, amount: totalAmount - Math.round((totalAmount * p1) / 100), dueDate: addDaysISO(today, 30), paidDate: "", status: "pending" },
+    ];
+  } else {
+    installments = [
+      { id: uid("inst"), label: "首付款 (50%)", amount: Math.round(totalAmount * 0.5), dueDate: today, paidDate: "", status: "pending" },
+      { id: uid("inst"), label: "尾款 (50%)", amount: totalAmount - Math.round(totalAmount * 0.5), dueDate: addDaysISO(today, 30), paidDate: "", status: "pending" },
+    ];
+  }
+
+  return {
+    projectName: projectName || "新回款项目",
+    client,
+    totalAmount,
+    signedDate: parseChineseDate(text, today),
+    note: text.slice(0, 120),
+    installments,
+  };
+}
+
+export function localParseTask(rawText, categories = []) {
+  const text = String(rawText || "").trim();
+  const priority = /高优|高优先级|紧急|马上|立刻|重要|!!!/.test(text)
+    ? "high"
+    : /低优|不急|有空/.test(text)
+    ? "low"
+    : "medium";
+  const hasDateHint = /今天|今日|明天|明日|后天|下周|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}月\d{1,2}|20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}/.test(text);
+  const dueDate = hasDateHint ? parseChineseDate(text, "") : "";
+  const scheduledDate = dueDate ? (/今天|明天/.test(text) ? dueDate : todayISO()) : "";
+
+  let categoryId = "";
+  for (const c of categories) {
+    if (text.includes(c.name) || text.includes(c.name.slice(0, 2))) {
+      categoryId = c.id;
+      break;
+    }
+  }
+  if (!categoryId) {
+    if (/论文|文献|回归|数据|模型|实证/.test(text)) categoryId = categories.find((c) => /科研|论文/.test(c.name))?.id || "";
+    else if (/课|作业|试卷|学生|教案|Python/i.test(text)) categoryId = categories.find((c) => /教学|课程/.test(c.name))?.id || "";
+    else if (/报销|发票|回款|尾款|合同|开票/.test(text)) categoryId = categories.find((c) => /财务|报销/.test(c.name))?.id || "";
+  }
+
+  const title = text
+    .replace(/^(待办|任务|todo)[:：\s]*/i, "")
+    .replace(/(高优先级|高优先|高优|低优先级|低优先|低优|紧急)/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
+
+  return { title: title || text, priority, dueDate, scheduledDate, categoryId, status: "open", notes: "" };
+}
+
+export class AIEngine {
+  constructor(bridge, store) {
+    this.bridge = bridge;
+    this.store = store;
+  }
+
+  getConfig() {
+    return this.store.state.settings.ai || { enabled: true, apiUrl: "", apiKey: "", model: "" };
+  }
+
+  isConfigured() {
+    const cfg = this.getConfig();
+    return Boolean(cfg.enabled !== false && cfg.apiUrl && cfg.model && (cfg.apiKey || /127\.0\.0\.1|localhost/.test(cfg.apiUrl)));
+  }
+
+  async callLLM(systemPrompt, userPrompt) {
+    const cfg = this.getConfig();
+    if (!this.isConfigured()) return null;
+
+    const base = cfg.apiUrl.replace(/\/+$/, "");
+    const url = /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`;
+    const bodyObj = {
+      model: cfg.model,
+      temperature: 0.15,
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+    };
+
+    try {
+      if (this.bridge.isSiYuan) {
+        const headers = [];
+        if (cfg.apiKey) headers.push({ Authorization: `Bearer ${cfg.apiKey}` });
+        const proxyRes = await this.bridge.post("/api/network/forwardProxy", {
+          url,
+          method: "POST",
+          timeout: 30000,
+          contentType: "application/json",
+          headers,
+          redirect: true,
+          payload: JSON.stringify(bodyObj),
+          payloadEncoding: "text",
+          responseEncoding: "text",
+        });
+        const status = proxyRes?.data?.status;
+        const bodyStr = typeof proxyRes?.data?.body === "string"
+          ? proxyRes.data.body
+          : JSON.stringify(proxyRes?.data?.body || "");
+        if (proxyRes?.code === 0 && status >= 200 && status < 300) {
+          const parsed = JSON.parse(bodyStr);
+          return parsed?.choices?.[0]?.message?.content || "";
+        }
+        throw new Error(`HTTP ${status || proxyRes?.code}: ${bodyStr.slice(0, 120)}`);
+      }
+
+      // Direct fetch in browser preview
+      const headers = { "Content-Type": "application/json" };
+      if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
+      const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(bodyObj) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      return json?.choices?.[0]?.message?.content || "";
+    } catch (err) {
+      console.warn("[carrot-home AI] LLM call failed, falling back to local NLP:", err);
+      return null;
+    }
+  }
+
+  async fetchAvailableModels(overrideCfg = null) {
+    const cfg = { ...this.getConfig(), ...(overrideCfg || {}) };
+    const rawBase = String(cfg.apiUrl || "").trim().replace(/\/+$/, "");
+    const base = rawBase.replace(/\/(?:chat\/completions|completions|models)$/i, "");
+    const apiKey = String(cfg.apiKey || "").trim();
+    const isOllama = cfg.provider === "ollama" || /(?:127\.0\.0\.1|localhost):11434/i.test(base);
+    const isAnthropic = /anthropic\.com/i.test(base);
+
+    if (!base) {
+      return { ok: false, source: "idle", endpoint: "", models: [], message: "请先填写 API Base URL" };
+    }
+    if (!apiKey && !isOllama) {
+      return {
+        ok: false,
+        source: "idle",
+        endpoint: `${base}/models`,
+        models: [],
+        message: "请先填写 API Key，再点击「↻ 拉取模型」从接口实时获取可用模型",
+      };
+    }
+
+    const extractErrorDetail = (bodyText) => {
+      try {
+        const j = typeof bodyText === "string" ? JSON.parse(bodyText) : bodyText;
+        const msg = j?.error?.message || j?.base_resp?.status_msg || j?.message || j?.msg || "";
+        return String(msg || "").trim().slice(0, 100);
+      } catch {
+        return String(bodyText || "").replace(/<[^>]+>/g, " ").trim().slice(0, 80);
+      }
+    };
+
+    const requestJson = async (url) => {
+      if (this.bridge.isSiYuan) {
+        const headers = [{ Accept: "application/json" }];
+        if (apiKey) {
+          if (isAnthropic) {
+            headers.push({ "x-api-key": apiKey });
+            headers.push({ "anthropic-version": "2023-06-01" });
+          } else {
+            headers.push({ Authorization: `Bearer ${apiKey}` });
+          }
+        }
+        const proxyRes = await this.bridge.post("/api/network/forwardProxy", {
+          url,
+          method: "GET",
+          timeout: 15000,
+          contentType: "application/json",
+          headers,
+          redirect: true,
+          payload: "",
+          payloadEncoding: "text",
+          responseEncoding: "text",
+        });
+        const status = proxyRes?.data?.status;
+        const rawBody = proxyRes?.data?.body;
+        if (proxyRes?.code === 0 && status >= 200 && status < 300) {
+          if (rawBody && typeof rawBody === "object") return rawBody;
+          const str = String(rawBody || "").trim();
+          if (!str) throw new Error("接口返回空内容");
+          return JSON.parse(str);
+        }
+        const detail = extractErrorDetail(rawBody);
+        const err = new Error(`HTTP ${status || proxyRes?.code || "网络错误"}${detail ? `：${detail}` : ""}`);
+        err.status = status || 0;
+        throw err;
+      }
+      const headers = { Accept: "application/json" };
+      if (apiKey) {
+        if (isAnthropic) {
+          headers["x-api-key"] = apiKey;
+          headers["anthropic-version"] = "2023-06-01";
+        } else {
+          headers.Authorization = `Bearer ${apiKey}`;
+        }
+      }
+      const res = await fetch(url, { method: "GET", headers });
+      const text = await res.text();
+      if (!res.ok) {
+        const detail = extractErrorDetail(text);
+        const err = new Error(`HTTP ${res.status}${detail ? `：${detail}` : ""}`);
+        err.status = res.status;
+        throw err;
+      }
+      return JSON.parse(text);
+    };
+
+    const extractIds = (json) => {
+      const list = Array.isArray(json?.data)
+        ? json.data
+        : Array.isArray(json?.models)
+        ? json.models
+        : Array.isArray(json?.data?.data)
+        ? json.data.data
+        : Array.isArray(json?.result)
+        ? json.result
+        : Array.isArray(json)
+        ? json
+        : [];
+      const allIds = [...new Set(
+        list
+          .map((m) => (typeof m === "string" ? m : m?.id || m?.name || m?.model || ""))
+          .map((s) => String(s || "").trim())
+          .filter(Boolean)
+      )];
+      const chatIds = allIds.filter((id) => !/(?:^|[-_/])(embedding|whisper|tts|dall-e|moderation|rerank|bge|text-embedding)(?:$|[-_/.])/i.test(id));
+      return chatIds.length ? chatIds : allIds;
+    };
+
+    // Build candidate endpoints in priority order (never fabricate fake models!)
+    const candidates = [];
+    if (isOllama) {
+      const ollamaRoot = base.replace(/\/v1$/i, "");
+      candidates.push(`${ollamaRoot}/api/tags`, `${base}/models`);
+    } else {
+      candidates.push(rawBase.endsWith("/models") ? rawBase : `${base}/models`);
+      if (!/\/v\d+(?:beta)?(?:\/openai)?$/i.test(base) && !rawBase.endsWith("/models")) {
+        candidates.push(`${base}/v1/models`);
+      }
+    }
+
+    let lastErr = null;
+    let lastUrl = candidates[0] || "";
+    for (const url of [...new Set(candidates)]) {
+      lastUrl = url;
+      try {
+        const json = await requestJson(url);
+        const ids = extractIds(json);
+        if (ids.length) {
+          this._modelsCache = { key: `${base}|${apiKey.slice(-6)}`, endpoint: url, models: ids };
+          return {
+            ok: true,
+            source: "remote",
+            endpoint: url,
+            models: ids,
+            message: `已从接口实时拉取 ${ids.length} 个可用模型 ✓`,
+          };
+        }
+        return {
+          ok: false,
+          source: "empty",
+          endpoint: url,
+          models: [],
+          message: `接口已响应但未返回模型列表（GET ${url}），请在上方手动输入模型名`,
+        };
+      } catch (err) {
+        lastErr = err;
+        if (err?.status === 401 || err?.status === 403) break;
+      }
+    }
+
+    return {
+      ok: false,
+      source: "error",
+      endpoint: lastUrl,
+      models: [],
+      message: `拉取模型失败（${lastErr?.message || "未知错误"}），请核对 API Key / Base URL，或直接在上方手动填写模型名`,
+    };
+  }
+
+  async testConnection() {
+    if (!this.isConfigured()) {
+      return { ok: false, message: "请先填写 API 地址、Key 与模型名称" };
+    }
+    const reply = await this.callLLM("Return ONLY valid JSON: {\"ok\": true}", "ping");
+    if (reply && safeParseJson(reply)?.ok) {
+      return { ok: true, message: "AI 接口连接成功 ✓" };
+    }
+    if (reply) {
+      return { ok: true, message: "AI 接口已连通 ✓" };
+    }
+    return { ok: false, message: "连接失败，请检查 API 地址、Key、模型名或网络" };
+  }
+
+  /* 1. Accounting Single / Batch Parse */
+  async parseAccounting(rawText) {
+    const today = todayISO();
+    if (this.isConfigured()) {
+      const sys = `你是个人记账解析助手。今天是 ${today}。把用户输入的一笔或多笔收支解析为 JSON 数组（只输出纯 JSON，不要任何解释）。
+每项字段：type("expense"|"income"), amount(正数), category(支出必须选自:${EXPENSE_CATEGORIES.join("/")}; 收入必须选自:${INCOME_CATEGORIES.join("/")}), account(选自:${ACCOUNTS.join("/")}), date("YYYY-MM-DD"), note(简短中文备注), reimburseStatus("none"|"pending"|"submitted"|"reimbursed"，自费填"none"，提到可报销/待报销/报账/公务卡/走经费填"pending"，已提单/报销中填"submitted"，已报销填"reimbursed"), invoiceReady(boolean，提到有发票/已开票/电子发票为true否则false)。`;
+      const raw = await this.callLLM(sys, rawText);
+      const parsed = safeParseJson(raw);
+      const arr = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : parsed?.amount ? [parsed] : null;
+      if (arr && arr.length) {
+        const clean = arr
+          .filter((x) => Number(x.amount) > 0)
+          .map((x) => {
+            const type = x.type === "income" ? "income" : "expense";
+            const account = ACCOUNTS.includes(x.account) ? x.account : "微信";
+            const localHint = type === "expense" ? detectReimburseInfo(`${x.note || ""} ${rawText}`, account) : { reimburseStatus: "none", invoiceReady: false };
+            const rStatus = type === "income"
+              ? "none"
+              : normalizeReimburseStatus(x.reimburseStatus || (account === "公务卡" ? "pending" : localHint.reimburseStatus));
+            return {
+              type,
+              amount: Number(x.amount),
+              category: x.category || (type === "income" ? "其他收入" : "其他支出"),
+              account,
+              date: /^\d{4}-\d{2}-\d{2}$/.test(x.date || "") ? x.date : today,
+              note: String(x.note || "").trim(),
+              reimburseStatus: rStatus,
+              invoiceReady: type === "income" ? false : Boolean(x.invoiceReady ?? localHint.invoiceReady),
+            };
+          });
+        if (clean.length) return { source: "ai", items: clean };
+      }
+    }
+    return { source: "local", items: localParseAccountingBatch(rawText) };
+  }
+
+  /* 2. Literature Citation / Doc Content Autofill */
+  async parseLiterature(rawText) {
+    if (this.isConfigured()) {
+      const sys = `你是经管学术文献助手。从用户粘贴的引文、BibTeX、摘要或阅读笔记中提取结构化信息，只输出纯 JSON：
+{"title":"论文标题","authors":"作者","journal":"期刊或会议","year":"4位年份","status":"to_read|reading|done|cited","method":"核心研究方法/识别策略","rating":4,"tags":"2-4个逗号分隔标签","takeaway":"40字以内一句话核心结论"}`;
+      const raw = await this.callLLM(sys, String(rawText || "").slice(0, 4000));
+      const parsed = safeParseJson(raw);
+      if (parsed && typeof parsed === "object" && (parsed.title || parsed.journal || parsed.takeaway || parsed.method)) {
+        return { source: "ai", data: parsed };
+      }
+    }
+    return { source: "local", data: localParseLiterature(rawText) };
+  }
+
+  /* 3. Research Grant Expense Autofill (with auto-matched compliance materials!) */
+  async parseGrantExpense(rawText) {
+    const grants = this.store.state.grants || [];
+    const today = todayISO();
+    const attachMaterials = (data) => {
+      const g = grants.find((x) => x.id === data.grantId) || grants[0];
+      const catName = (g?.categories || []).find((c) => c.id === data.categoryId)?.name || "";
+      let mats = createMaterialsForCategory(catName);
+      mats = autoTickMaterialsFromText(mats, rawText);
+      if (Array.isArray(data.readyMaterials) && data.readyMaterials.length) {
+        const joined = data.readyMaterials.join(" ");
+        mats = autoTickMaterialsFromText(mats, joined);
+      }
+      return { ...data, materials: mats };
+    };
+
+    if (this.isConfigured() && grants.length) {
+      const grantSummary = grants.map((g) => ({
+        id: g.id,
+        name: g.name,
+        source: g.source,
+        categories: (g.categories || []).map((c) => ({ id: c.id, name: c.name })),
+      }));
+      const sys = `你是高校科研项目报销与合规助手。今天是 ${today}。已有课题与科目列表：${JSON.stringify(grantSummary)}。
+请解析用户的票据或报销描述，只输出纯 JSON：{"grantId":"匹配的课题id","categoryId":"匹配的科目id","title":"简明支出事由","amount":数字,"date":"YYYY-MM-DD","status":"pending|reviewing|reimbursed","note":"备注","readyMaterials":["文本中已明确具备的单据关键词如发票/高铁票/公务卡/审批单/录用通知"]}`;
+      const raw = await this.callLLM(sys, rawText);
+      const parsed = safeParseJson(raw);
+      if (parsed && typeof parsed === "object" && (parsed.title || parsed.amount)) {
+        return { source: "ai", data: attachMaterials(parsed) };
+      }
+    }
+    return { source: "local", data: attachMaterials(localParseGrantExpense(rawText, grants)) };
+  }
+
+  /* 4. Research Grant Project Autofill */
+  async parseGrantProject(rawText) {
+    const today = todayISO();
+    if (this.isConfigured()) {
+      const sys = `你是科研立项信息提取助手。今天是 ${today}。从立项通知或描述中提取 JSON：
+{"name":"课题全称","code":"编号","source":"资助来源","totalBudget":数字,"startDate":"YYYY-MM-DD","endDate":"YYYY-MM-DD","categories":[{"name":"科目名","budget":数字}]}`;
+      const raw = await this.callLLM(sys, rawText);
+      const parsed = safeParseJson(raw);
+      if (parsed && typeof parsed === "object" && parsed.name) {
+        return { source: "ai", data: parsed };
+      }
+    }
+    return { source: "local", data: localParseGrantProject(rawText) };
+  }
+
+  /* 5. Receivable Contract Autofill */
+  async parseReceivable(rawText) {
+    const today = todayISO();
+    if (this.isConfigured()) {
+      const sys = `你是项目合同与分期回款拆解助手。今天是 ${today}。从合同条款或聊天记录中提取 JSON：
+{"projectName":"项目名","client":"甲方客户","totalAmount":数字,"signedDate":"YYYY-MM-DD","note":"备注","installments":[{"label":"阶段名","amount":数字,"dueDate":"YYYY-MM-DD","status":"pending|paid"}]}`;
+      const raw = await this.callLLM(sys, rawText);
+      const parsed = safeParseJson(raw);
+      if (parsed && typeof parsed === "object" && parsed.projectName) {
+        if (Array.isArray(parsed.installments)) {
+          parsed.installments = parsed.installments.map((i) => ({
+            id: uid("inst"),
+            label: i.label || "回款节点",
+            amount: Number(i.amount) || 0,
+            dueDate: i.dueDate || today,
+            paidDate: i.status === "paid" ? today : "",
+            status: i.status === "paid" ? "paid" : "pending",
+          }));
+        }
+        return { source: "ai", data: parsed };
+      }
+    }
+    return { source: "local", data: localParseReceivable(rawText) };
+  }
+
+  /* 6. Task Autofill */
+  async parseTask(rawText) {
+    const categories = this.store.state.categories || [];
+    const today = todayISO();
+    if (this.isConfigured()) {
+      const sys = `你是待办任务解析助手。今天是 ${today}。可用分类：${JSON.stringify(categories.map((c) => ({ id: c.id, name: c.name })))}。
+只输出纯 JSON：{"title":"任务标题","priority":"high|medium|low|none","scheduledDate":"YYYY-MM-DD或空","dueDate":"YYYY-MM-DD或空","categoryId":"匹配分类id或空","notes":"补充备注"}`;
+      const raw = await this.callLLM(sys, rawText);
+      const parsed = safeParseJson(raw);
+      if (parsed && typeof parsed === "object" && parsed.title) {
+        return { source: "ai", data: parsed };
+      }
+    }
+    return { source: "local", data: localParseTask(rawText, categories) };
+  }
+
+  /* 7. Overview Omnibox Router — automatically detects intent across all 5 domains! */
+  async parseOmnibox(rawText) {
+    const text = String(rawText || "").trim();
+    if (!text) return null;
+
+    if (this.isConfigured()) {
+      const today = todayISO();
+      const grants = (this.store.state.grants || []).map((g) => ({ id: g.id, name: g.name, source: g.source, cats: (g.categories || []).map((c) => ({ id: c.id, name: c.name })) }));
+      const recs = (this.store.state.receivables || []).map((r) => ({
+        id: r.id,
+        projectName: r.projectName,
+        client: r.client,
+        pending: (r.installments || []).filter((i) => i.status !== "paid").map((i) => ({ id: i.id, label: i.label, amount: i.amount })),
+      }));
+      const sys = `你是思源个人工作台的智能路由器。今天是 ${today}。
+根据用户一句话判断意图 module，只能是：accounting(个人记账)、grant_expense(科研课题报销)、receivable_paid(确认某笔货款到账)、literature(新增文献阅读)、task(新建待办任务)。
+已有科研课题：${JSON.stringify(grants)}
+已有待收回款：${JSON.stringify(recs)}
+只输出纯 JSON：
+- 记账：{"module":"accounting","items":[{"type":"expense|income","amount":数字,"category":"分类","account":"微信|支付宝|银行卡|公务卡|现金","date":"YYYY-MM-DD","note":"备注"}]}
+- 科研报销：{"module":"grant_expense","grantId":"","categoryId":"","title":"","amount":数字,"date":"YYYY-MM-DD","status":"pending|reviewing|reimbursed","note":""}
+- 货款到账：{"module":"receivable_paid","recId":"","instId":"","summary":"说明"}
+- 文献：{"module":"literature","title":"","authors":"","journal":"","year":"","method":"","takeaway":"","status":"to_read|reading"}
+- 任务：{"module":"task","title":"","priority":"high|medium|low","dueDate":"YYYY-MM-DD或空","scheduledDate":"YYYY-MM-DD或空","categoryId":""}`;
+      const raw = await this.callLLM(sys, text);
+      const parsed = safeParseJson(raw);
+      if (parsed && parsed.module) {
+        return { source: "ai", ...parsed };
+      }
+    }
+
+    // Smart local intent routing
+    // 1) Receivable paid check
+    if (/回款|尾款|首付款|中期款|到账/.test(text)) {
+      for (const r of this.store.state.receivables || []) {
+        const hitRec = (r.client && text.includes(r.client.slice(0, 3))) || text.includes(r.projectName.slice(0, 4));
+        if (hitRec) {
+          const pend = (r.installments || []).find((i) => i.status !== "paid" && (text.includes(i.label.slice(0, 2)) || true));
+          if (pend) {
+            return {
+              source: "local",
+              module: "receivable_paid",
+              recId: r.id,
+              instId: pend.id,
+              summary: `${r.projectName} · ${pend.label} (¥${pend.amount})`,
+            };
+          }
+        }
+      }
+    }
+
+    // 2) Grant expense check
+    if (/报销|科研经费|课题|版面费|审稿费|差旅费|助研|劳务费/.test(text) && /\d/.test(text)) {
+      const data = localParseGrantExpense(text, this.store.state.grants || []);
+      if (data.grantId && data.amount > 0) {
+        return { source: "local", module: "grant_expense", ...data };
+      }
+    }
+
+    // 3) Literature check
+    if (/^读\s+|@\w+\{|\[J\]|经济研究|管理世界|金融研究|AER|JFE|DID|工具变量|论文|文献/.test(text) && !/\d+(?:\.\d+)?\s*(?:元|块)/.test(text)) {
+      const data = localParseLiterature(text);
+      return { source: "local", module: "literature", ...data };
+    }
+
+    // 4) Accounting check (contains money or expense/income keywords + number)
+    if (/(?:^支|^收|元|块|¥|￥|微信|支付宝|银行卡|午饭|晚饭|早饭|咖啡|奶茶|打车|高铁|买书|订阅|工资|课酬)/.test(text) && /\d/.test(text)) {
+      const items = localParseAccountingBatch(text);
+      if (items.length) return { source: "local", module: "accounting", items };
+    }
+
+    // 5) Default: Task
+    const task = localParseTask(text, this.store.state.categories || []);
+    return { source: "local", module: "task", ...task };
+  }
+
+  /* 8. Adapt Academic / Teaching SiYuan Note into Xiaohongshu Swipe Cards + Caption + Hashtags */
+  async adaptForXiaohongshu(docTitle, rawMarkdown) {
+    const clean = cleanSiYuanMarkdown(rawMarkdown || "");
+    const creator = this.store.state.creator || {};
+    const authorName = creator.authorName || "创作者";
+    const authorBio = creator.authorBio || "教学 · 科研 · AI 效率方法论";
+
+    if (this.isConfigured() && clean.length >= 20) {
+      const sys = `你是高校学者与知识博主的内容编辑（风格：专业、清晰、不油腻、有干货）。
+请把用户的思源笔记改写为一套适合小红书 3:4 滑动贴图的卡片内容与配文，严格输出纯 JSON：
+{
+  "coverTitle": "12-20字高点击封面主标题，用【】包住1个最吸睛关键词",
+  "coverSubtitle": "10-22字一行副标题",
+  "pages": [
+    {
+      "badge": "PART 01",
+      "heading": "本页小标题（6-14字）",
+      "layout": "steps|points|dark|quote|compare",
+      "bullets": ["每条20-48字的精炼干货，可用「短词：解释」格式"],
+      "takeaway": "可选的一句话总结提醒（15-35字）"
+    }
+  ],
+  "outroQuote": "15-32字收尾金句",
+  "xhsCaption": "120-260字小红书发布配文，自然分段、克制使用Emoji",
+  "hashtags": ["#标签1", "#标签2", "#标签3", "#标签4", "#标签5", "#标签6"]
+}
+要求：pages 数量 3-6 页，相邻页 layout 尽量交替变化，不要空话套话。`;
+      const raw = await this.callLLM(sys, `标题：${docTitle || "未命名"}\n\n正文：\n${clean.slice(0, 4200)}`);
+      const parsed = safeParseJson(raw);
+      if (parsed && Array.isArray(parsed.pages) && parsed.pages.length) {
+        const cards = [
+          {
+            id: "card-cover",
+            type: "cover",
+            layout: "cover",
+            badge: "笔记卡片",
+            heading: parsed.coverTitle || docTitle || "干货拆解",
+            subtitle: parsed.coverSubtitle || "一篇可直接照着做的实战笔记",
+            bullets: [],
+            takeaway: "",
+          },
+          ...parsed.pages.slice(0, 15).map((p, idx) => ({
+            id: `card-${idx + 1}`,
+            type: "content",
+            layout: ["points", "steps", "dark", "quote", "compare"].includes(p.layout) ? p.layout : "points",
+            badge: p.badge || `PART ${String(idx + 1).padStart(2, "0")}`,
+            heading: p.heading || `核心要点 ${idx + 1}`,
+            subtitle: "",
+            bullets: Array.isArray(p.bullets) ? p.bullets.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 5) : [],
+            takeaway: String(p.takeaway || "").trim(),
+          })),
+          {
+            id: "card-outro",
+            type: "outro",
+            layout: "outro",
+            badge: "总结与关注",
+            heading: parsed.outroQuote || "把每一次思考与实践沉淀下来，复利会替你说话。",
+            subtitle: `关注 ${authorName} · ${authorBio}`,
+            bullets: [],
+            takeaway: "觉得有帮助欢迎点赞收藏，评论区聊聊你的做法",
+          },
+        ];
+        const hashtags = Array.isArray(parsed.hashtags) && parsed.hashtags.length ? parsed.hashtags : ["#知识分享", "#思源笔记", "#干货"];
+        const caption = parsed.xhsCaption
+          ? `${parsed.xhsCaption.trim()}\n\n${hashtags.join(" ")}`
+          : `${parsed.coverTitle || docTitle}\n\n${hashtags.join(" ")}`;
+        return {
+          source: "ai",
+          deck: {
+            title: String(parsed.coverTitle || docTitle || "").replace(/[【】]/g, ""),
+            coverSubtitle: parsed.coverSubtitle || "",
+            cards,
+            xhsCaption: caption,
+            hashtags,
+          },
+        };
+      }
+    }
+
+    // Smart local editorial adaptation fallback
+    const deck = parseMarkdownToXhsDeck(docTitle, clean, { authorName, authorBio });
+    return { source: "local", deck };
+  }
+
+  /* 9. Deep Paper Reading Studio (Combines paper-reading-companion + kelip-paper-reading + cns-figure-gallery!)
+     Generates structured analysis + visual figure palette critiques + reusable academic phrase templates */
+  async deepReadPaper({
+    title = "",
+    authors = "",
+    journal = "",
+    year = "",
+    abstract = "",
+    textDigest = "",
+    figures = [],
+    annotations = [],
+    localPhrases = [],
+    zoteroUri = "",
+  } = {}) {
+    const cleanText = String(textDigest || abstract || "").trim();
+    const figSummary = (figures || [])
+      .slice(0, 8)
+      .map((f, i) => `Fig ${i + 1} (p.${f.page || "?"}): ${f.caption || ""} | 色卡: ${(f.palette || []).map((c) => `${c.hex}(${c.pct}%)`).join(", ")}`)
+      .join("\n");
+    const annSummary = (annotations || [])
+      .slice(0, 8)
+      .map((a) => `- [p.${a.page || "?"}] ${a.text}${a.comment ? `（批注：${a.comment}）` : ""}`)
+      .join("\n");
+
+    if (this.isConfigured() && cleanText.length >= 60) {
+      const sys = `你是经管、教育与计算社会科学顶刊审稿人兼论文精读导师（融合 paper-reading-companion 五维评估、kelip 六站精读与 CNS 图表拆解方法论）。
+请基于论文原文、提取图表与色卡、以及 Zotero 批注，严格输出纯 JSON（不要 markdown 代码块包裹）：
+{
+  "method": "15字内凝练核心方法，如：多期 DID + 工具变量 / fsQCA 混合研究",
+  "rating": 4,
+  "tags": ["标签1", "标签2", "标签3"],
+  "takeaway": "40字内一句话核心结论（可直接写入文献矩阵）",
+  "quickRead": {
+    "researchQuestion": "核心研究问题",
+    "contribution": "相对既有文献的边际贡献（凭什么能发表）",
+    "methodSummary": "数据、识别策略与实证设计摘要",
+    "keyFindings": ["核心发现1", "核心发现2", "核心发现3"],
+    "surprisingInsight": "一个反直觉或最值得警惕的细节/边界条件"
+  },
+  "deepAnalysis": {
+    "theoreticalLens": "理论框架与传导假说链（A → M → Y）",
+    "identificationCheck": "因果识别强度判断与潜在内生性/审稿人质询点",
+    "qualityScores": [
+      {"dim": "理论新颖性", "score": "4/5", "note": "简评"},
+      {"dim": "识别与方法严谨度", "score": "4/5", "note": "简评"},
+      {"dim": "现实与政策穿透力", "score": "4/5", "note": "简评"},
+      {"dim": "图表表达与可视化", "score": "4/5", "note": "简评"},
+      {"dim": "与我研究的对接价值", "score": "4/5", "note": "简评"}
+    ],
+    "strengths": ["最值得学习的优点1", "优点2", "优点3"],
+    "extensions": ["可延伸/改进的后续研究切入点1", "切入点2"]
+  },
+  "figureNotes": [
+    {"index": 1, "chartType": "图表类型，如：事件研究动态图 / 理论框架图", "designTakeaway": "构图、视觉层级与配色值得学习之处", "reuseTip": "在自己论文中如何复用这种画法"}
+  ],
+  "phrases": [
+    {"category": "motivation|gap|method|results|mechanism|hedging", "categoryLabel": "分类中文名", "sentence": "论文中精彩的高级学术原句", "template": "抽离出的填空式可复用写作模板（用【】标出可替换槽位）", "whyGood": "为什么这句写法高级"}
+  ]
+}
+要求：phrases 至少 5 条覆盖不同写作功能；严禁编造论文中不存在的数据或结论。`;
+      const userPrompt = `标题：${title}\n作者：${authors}\n期刊/年份：${journal} ${year}\n摘要：${abstract}\n\n提取的图表与色卡：\n${figSummary || "（无自动提取图表）"}\n\nZotero 高亮批注：\n${annSummary || "（无）"}\n\n正文摘录：\n${cleanText.slice(0, 7200)}`;
+      const raw = await this.callLLM(sys, userPrompt);
+      const parsed = safeParseJson(raw);
+      if (parsed && parsed.quickRead) {
+        return {
+          source: "ai",
+          analysis: parsed,
+        };
+      }
+    }
+
+    // Rich zero-config local deep-reading synthesis using extracted PDF text, Zotero annotations, real figures & mined phrases
+    const parsedMeta = localParseLiterature(`${title}\n${authors}\n${journal} ${year}\n${abstract}\n${cleanText.slice(0, 1200)}`);
+    const abstractClean = (abstract || cleanText.slice(0, 320)).replace(/\s+/g, " ").trim();
+    const minedPhrases = (localPhrases && localPhrases.length ? localPhrases : []).map((p) => ({
+      category: p.category || "method",
+      categoryLabel: p.categoryLabel || "学术表达",
+      sentence: p.sentence,
+      template: p.template || p.sentence,
+      whyGood: p.trigger ? `核心学术衔接词：「${p.trigger}」` : "结构规范、学术语气克制",
+    }));
+
+    return {
+      source: "local",
+      analysis: {
+        method: parsedMeta.method || "实证 / 混合研究方法",
+        rating: parsedMeta.rating || 4,
+        tags: (parsedMeta.tags || "").split(/[,，]/).map((x) => x.trim()).filter(Boolean).slice(0, 4),
+        takeaway: parsedMeta.takeaway || abstractClean.slice(0, 68),
+        quickRead: {
+          researchQuestion: `围绕「${title || "本文主题"}」探讨核心驱动机制与经验证据。`,
+          contribution: abstractClean.slice(0, 150) || "从新视角或新数据切入，补齐既有文献在机制识别与情境边界上的空白。",
+          methodSummary: parsedMeta.method ? `主要采用 ${parsedMeta.method} 进行识别与检验（已读取 PDF 文本与图表）。` : "结合理论建构与实证样本检验，展开基准分析与稳健性验证。",
+          keyFindings: annotations.length
+            ? annotations.slice(0, 3).map((a) => `${a.text}${a.comment ? `（批注：${a.comment}）` : ""}`)
+            : [
+                abstractClean.slice(0, 120) || "核心解释变量对结果变量具有显著正向/结构性影响。",
+                "在多维情境与异质性子样本中，作用路径呈现差异化传导特征。",
+                "配置 AI API Key 后，可自动对全篇实证表、回归系数与理论推导做逐节深度拆解。",
+              ],
+          surprisingInsight: "建议重点核查内生性处理边界、样本外推条件及核心结论对关键控制变量的敏感性。",
+        },
+        deepAnalysis: {
+          theoreticalLens: "请在阅读中重点梳理本文的「核心构念 → 中介/传导机制 → 结果变量」因果链条，并对照自身课题提炼可迁移变量。",
+          identificationCheck: `当前识别方法标签：${parsedMeta.method || "待补充"}。核查重点：平行趋势 / 外生冲击排他性 / 替代性解释排除。`,
+          qualityScores: [
+            { dim: "理论新颖性", score: "4/5", note: "聚焦前沿问题，具备明确理论切入点" },
+            { dim: "识别与方法严谨度", score: "4/5", note: "方法路径清晰（可在精读时补充检验细节）" },
+            { dim: "现实与政策穿透力", score: "4/5", note: "对经管/教育实践与政策制定具有启发意义" },
+            { dim: "图表表达与可视化", score: figures.length ? "4.5/5" : "3.5/5", note: figures.length ? `已自动提取 ${figures.length} 张关键图表与像素级色卡` : "正文以表格与文字为主" },
+            { dim: "与我研究的对接价值", score: "4/5", note: "可借鉴其引言破题结构、指标测度与图表配色" },
+          ],
+          strengths: [
+            "问题意识紧扣现实痛点，摘要与引言结构紧凑。",
+            figures.length ? `包含 ${figures.length} 张信息密度较高的核心图表，色卡与版式可直接沉淀学习。` : "论证结构规整，适合作为文献综述对标样本。",
+            minedPhrases.length ? `已自动提炼 ${minedPhrases.length} 条可复用学术句式模板。` : "学术表达克制规范，适合积累顶刊过渡句式。",
+          ],
+          extensions: [
+            "将本文的核心机制或指标测度迁移到自己的研究样本与政策情境中做对比验证。",
+            "检查本文在异质性分组或动态演化维度上尚未充分展开的边界条件，作为后续切入点。",
+          ],
+        },
+        figureNotes: (figures || []).map((f, idx) => ({
+          index: idx + 1,
+          chartType: /模型|框架|路径|架构|framework|architecture/i.test(f.caption || "") ? "理论框架 / 机制路径图" : "实证结果 / 统计可视化图",
+          designTakeaway: (f.palette || []).length
+            ? `主辅色聚焦 ${(f.palette || []).slice(0, 3).map((c) => `${c.hex}(${c.pct}%)`).join(" / ")}，留白与层级清晰，适合科研顶刊排版。`
+            : "线条清晰克制、结构对齐工整，适合学术论文直接对标学习。",
+          reuseTip: "可直接复制下方自动提取的 Matplotlib 配色数组，在 Python 科研绘图中复刻同款低饱和高级质感。",
+        })),
+        phrases: minedPhrases,
+      },
+    };
+  }
+
+  /* 12. Smart Notebook Document Clustering (LLM + instant zero-config local rules) */
+  async suggestDocClusters(docs = [], notebookName = "") {
+    const cleanDocs = (docs || []).filter((d) => d && d.id && d.content);
+    if (!cleanDocs.length) return { source: "local", groups: [] };
+
+    if (this.isConfigured() && cleanDocs.length >= 2) {
+      const compactList = cleanDocs.slice(0, 80).map((d, idx) => `${idx + 1}. [${d.id}] ${d.content}`).join("\n");
+      const raw = await this.callLLM(
+        `你是知识库整理专家。请将用户的思源笔记按主题归类为 2-6 个清晰、简洁的中文笔记本/合集名称（每个名称 3-10 字，避免“其他”过多）。严格返回 JSON：{"groups":[{"name":"分组名","docIds":["id1","id2"]}]}。每篇文档最多归入一个分组，只包含输入中存在的 docId。`,
+        `当前笔记本：${notebookName || "未命名"}\n待归类文档列表：\n${compactList}`
+      );
+      const parsed = safeParseJson(raw);
+      if (Array.isArray(parsed?.groups) && parsed.groups.length) {
+        const byId = new Map(cleanDocs.map((d) => [d.id, d]));
+        const used = new Set();
+        const groups = [];
+        for (const g of parsed.groups) {
+          const name = String(g.name || "").trim().slice(0, 18);
+          const members = [];
+          for (const id of Array.isArray(g.docIds) ? g.docIds : []) {
+            if (byId.has(id) && !used.has(id)) {
+              used.add(id);
+              members.push(byId.get(id));
+            }
+          }
+          if (name && members.length) groups.push({ name, docs: members });
+        }
+        const leftovers = cleanDocs.filter((d) => !used.has(d.id));
+        if (leftovers.length) {
+          groups.push({ name: `${notebookName ? `${notebookName}·` : ""}其他笔记`, docs: leftovers });
+        }
+        if (groups.length) return { source: "ai", groups };
+      }
+    }
+
+    return { source: "local", groups: localClusterNotebookDocs(cleanDocs, notebookName) };
+  }
+}
+
+export function localClusterNotebookDocs(docs = [], notebookName = "") {
+  const rules = [
+    { name: "AI 实战练手", re: /AI\s*练手|练手\s*\d+|实战|fork|工作台设计|综合项目|实操/i },
+    { name: "期末考核与试卷", re: /期末|试卷|考试|测试卷|作业提交|评分|考核|答辩|期中/i },
+    { name: "科普与工具指南", re: /科普|扫盲|词条|速查|指南|用法|教程|Gitee|Git|MCP|Skill|环境|安装|配置/i },
+    { name: "课堂讲义与通知", re: /第[一二三四五六七八九十\d]+[讲节课次章]|上课内容|课前|课后|必做通知|课件|讲义|课堂|教学大纲/i },
+    { name: "论文与实证研究", re: /论文|文献|实证|回归|模型|检验|GARCH|DID|工具变量|稳健性|审稿|摘要|中介|调节/i },
+    { name: "科研课题与申报", re: /课题|基金|社科|申报|开题|预算|结题|汇报|立项|方案/i },
+    { name: "公众号与内容创作", re: /公众号|小红书|推文|贴图|封面|选题|爆款|写作|文案/i },
+  ];
+
+  const buckets = new Map();
+  const leftovers = [];
+
+  for (const doc of docs || []) {
+    const title = String(doc.content || "").trim();
+    let matchedName = "";
+    for (const r of rules) {
+      if (r.re.test(title)) {
+        matchedName = r.name;
+        break;
+      }
+    }
+    if (matchedName) {
+      if (!buckets.has(matchedName)) buckets.set(matchedName, []);
+      buckets.get(matchedName).push(doc);
+    } else {
+      leftovers.push(doc);
+    }
+  }
+
+  // Try grouping remaining docs by shared prefix (e.g. "Python：xxx", "【实验】xxx")
+  const prefixMap = new Map();
+  const stillUnmatched = [];
+  for (const doc of leftovers) {
+    const title = String(doc.content || "").trim();
+    const pm = title.match(/^(?:【([^】]{2,8})】|([^\s:：\-—/]{2,7})[:：\-—])/);
+    const key = pm ? (pm[1] || pm[2] || "").trim() : "";
+    if (key) {
+      if (!prefixMap.has(key)) prefixMap.set(key, []);
+      prefixMap.get(key).push(doc);
+    } else {
+      stillUnmatched.push(doc);
+    }
+  }
+  for (const [k, arr] of prefixMap.entries()) {
+    if (arr.length >= 2) {
+      buckets.set(`${k}专题`, arr);
+    } else {
+      stillUnmatched.push(...arr);
+    }
+  }
+
+  if (stillUnmatched.length) {
+    const fallbackName = buckets.size ? `${notebookName ? `${notebookName}·` : ""}其他整理` : `${notebookName || "精选"}笔记合集`;
+    buckets.set(fallbackName, stillUnmatched);
+  }
+
+  return [...buckets.entries()]
+    .map(([name, groupDocs]) => ({ name, docs: groupDocs }))
+    .sort((a, b) => b.docs.length - a.docs.length);
+}
+
+export function buildDeepReadSiYuanMarkdown({ meta = {}, analysis = {}, figures = [], annotations = [], source = "local" } = {}) {
+  const qr = analysis.quickRead || {};
+  const da = analysis.deepAnalysis || {};
+  const figNotes = analysis.figureNotes || [];
+  const phrases = analysis.phrases || [];
+
+  const lines = [
+    `> [!info] 📚 论文深度精读卡 · ${meta.journal || "学术文献"} ${meta.year || ""}`,
+    `> - **作者**：${meta.authors || "待补"}`,
+    `> - **核心方法**：${analysis.method || meta.method || "待补"}`,
+    `> - **一句话结论**：${analysis.takeaway || "—"}`,
+    meta.zoteroUri ? `> - **Zotero 原文直达**：[在 Zotero 中打开并高亮 PDF](${meta.zoteroUri})` : null,
+    `> - **精读引擎**：${source === "ai" ? "✨ AI 深度学术精读（paper-reading-companion × 图表配色 × 句式库）" : "⚡ 本地结构化精读 + PyMuPDF 真实裁图与像素色卡（配置 AI Key 可进一步深度剖析）"}`,
+    ``,
+    `## 一、一页纸核心拆解（Quick Read）`,
+    ``,
+    `- **研究问题**：${qr.researchQuestion || "—"}`,
+    `- **边际贡献（凭什么能发表）**：${qr.contribution || "—"}`,
+    `- **数据与方法摘要**：${qr.methodSummary || "—"}`,
+    `- **核心发现**：`,
+    ...(Array.isArray(qr.keyFindings) ? qr.keyFindings.map((f) => `  - ${f}`) : [`  - ${qr.keyFindings || "—"}`]),
+    `- **值得警惕的细节 / 边界条件**：${qr.surprisingInsight || "—"}`,
+    ``,
+    `## 二、深度论证与审稿人五维评估`,
+    ``,
+    `- **理论框架与传导链**：${da.theoreticalLens || "—"}`,
+    `- **因果识别与稳健性核查**：${da.identificationCheck || "—"}`,
+    ``,
+  ].filter((x) => x !== null);
+
+  if (Array.isArray(da.qualityScores) && da.qualityScores.length) {
+    lines.push(`| 评估维度 | 评分 | 审稿视角简评 |`, `| --- | :---: | --- |`);
+    da.qualityScores.forEach((q) => {
+      lines.push(`| ${q.dim} | **${q.score}** | ${q.note} |`);
+    });
+    lines.push(``);
+  }
+
+  if (Array.isArray(da.strengths) && da.strengths.length) {
+    lines.push(`### 最值得学习的亮点`);
+    da.strengths.forEach((s, i) => lines.push(`${i + 1}. ${s}`));
+    lines.push(``);
+  }
+
+  if (Array.isArray(da.extensions) && da.extensions.length) {
+    lines.push(`### 可延伸与改进的研究切入点`);
+    da.extensions.forEach((e, i) => lines.push(`${i + 1}. ${e}`));
+    lines.push(``);
+  }
+
+  /* Section 3: Extracted Figures + Pixel-Level HEX Palette & Matplotlib Code */
+  lines.push(`## 三、高颜值图表拆解与像素级配色色卡`);
+  lines.push(``);
+  if (!figures.length) {
+    lines.push(`> 本文未自动检测到独立图表（或无本地 PDF 附件），可在「文献阅读 → Zotero 文献库」重新关联 PDF 提取。`, ``);
+  } else {
+    figures.forEach((fig, idx) => {
+      const note = figNotes.find((n) => Number(n.index) === idx + 1) || figNotes[idx] || {};
+      lines.push(`### 图 ${idx + 1}（第 ${fig.page || "?"} 页）：${fig.caption || fig.fileName || "核心图表"}`);
+      lines.push(``);
+      if (fig.assetPath) {
+        lines.push(`![${fig.caption || `Figure ${idx + 1}`}](${fig.assetPath})`, ``);
+      }
+      if (note.chartType || note.designTakeaway) {
+        lines.push(`- **图表类型**：${note.chartType || "学术图表"}`);
+        if (note.designTakeaway) lines.push(`- **构图与视觉亮点**：${note.designTakeaway}`);
+        if (note.reuseTip) lines.push(`- **复刻迁移建议**：${note.reuseTip}`);
+        lines.push(``);
+      }
+      if (Array.isArray(fig.palette) && fig.palette.length) {
+        lines.push(`| 视觉角色 | HEX 色值 | 前景像素占比 |`, `| --- | :---: | :---: |`);
+        fig.palette.forEach((c) => {
+          lines.push(`| ${c.role || "Palette"} | \`${c.hex}\` | ${c.pct}% |`);
+        });
+        const hexArr = fig.palette.map((c) => `"${c.hex}"`).join(", ");
+        lines.push(
+          ``,
+          "```python",
+          `# 图 ${idx + 1} 像素级提取色卡（可直接粘贴用于 Matplotlib / Seaborn 科研绘图）`,
+          `PALETTE_FIG${idx + 1} = [${hexArr}]`,
+          "```",
+          ``
+        );
+      }
+    });
+  }
+
+  /* Section 4: Reusable Academic Sentence & Phrasebank */
+  lines.push(`## 四、可复用顶刊学术句式库`);
+  lines.push(``);
+  if (!phrases.length) {
+    lines.push(`> 暂未提取到可复用句式，可在下方手动摘录本篇最打动你的引言与讨论表达。`, ``);
+  } else {
+    phrases.forEach((p, idx) => {
+      lines.push(`### ${idx + 1}. 【${p.categoryLabel || "学术句式"}】`);
+      lines.push(`> **原句摘录**：${p.sentence}`);
+      if (p.template && p.template !== p.sentence) {
+        lines.push(`- **可复用写作模板**：${p.template}`);
+      }
+      if (p.whyGood) {
+        lines.push(`- **修辞与结构亮点**：${p.whyGood}`);
+      }
+      lines.push(``);
+    });
+  }
+
+  if (annotations.length) {
+    lines.push(`## 五、来自 Zotero 的原始高亮与批注`, ``);
+    annotations.forEach((a) => {
+      lines.push(`- **p.${a.page || "?"}**：${a.text}${a.comment ? ` —— *${a.comment}*` : ""}`);
+    });
+    lines.push(``);
+  }
+
+  return lines.join("\n");
+}

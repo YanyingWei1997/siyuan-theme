@@ -1,0 +1,558 @@
+/* Main SiYuan Workbench Controller — Cockpit App Shell
+   Fixed Left Grouped Sidebar + Fixed Top AI Command Bar + Zero-Scroll Overview Bento / Full-Width Module Stages */
+
+import { el } from "./utils/dom.js";
+import { WorkbenchStore } from "./store.js";
+import { AIEngine } from "./ai-engine.js";
+import { ZoteroBridge } from "./zotero-bridge.js";
+import { WeChatPublisher } from "./wechat-publisher.js";
+import { FocusDialComponent } from "./components/focus-dial.js";
+import { SidebarComponent } from "./components/sidebar.js";
+import { HeaderComponent } from "./components/header.js";
+import { OverviewComponent } from "./components/overview.js";
+import { NotebookWorkspaceComponent } from "./components/notebook-workspace.js";
+import { LiteratureComponent } from "./components/literature.js";
+import { ProposalsComponent } from "./components/proposals.js";
+import { GrantsComponent } from "./components/grants.js";
+import { ReceivablesComponent } from "./components/receivables.js";
+import { AccountingComponent } from "./components/accounting.js";
+import { TasksWorkspaceComponent } from "./components/tasks-workspace.js";
+import { CreatorStudioComponent } from "./components/creator-studio.js";
+import { ModalManager } from "./components/modals.js";
+
+export class CarrotHomeWorkbench {
+  constructor(mountEl, bridge) {
+    this.mountEl = mountEl;
+    this.bridge = bridge;
+    this.store = new WorkbenchStore(bridge);
+    this.ai = new AIEngine(bridge, this.store);
+    this.zotero = new ZoteroBridge(bridge, this.store);
+    this.wechat = new WeChatPublisher(bridge, this.store);
+
+    this.notebooks = [];
+    this.notebooksOverview = [];
+    this.recentDocs = [];
+    this.nativeBookmarks = [];
+    this.literatureDocs = [];
+
+    this.rootEl = null;
+    this.bgEl = null;
+    this.sidebarHost = null;
+    this.headerHost = null;
+    this.viewportHost = null;
+    this.toastHost = null;
+
+    this.themeObserver = null;
+    this.unsubStore = null;
+
+    this.ctx = {
+      bridge: this.bridge,
+      store: this.store,
+      ai: this.ai,
+      zotero: this.zotero,
+      wechat: this.wechat,
+      notebooks: this.notebooks,
+      notebooksOverview: this.notebooksOverview,
+      actions: {},
+    };
+
+    this.focusComp = new FocusDialComponent(this.ctx);
+    this.sidebarComp = new SidebarComponent(this.ctx, this.focusComp);
+    this.headerComp = new HeaderComponent(this.ctx);
+    this.overviewComp = new OverviewComponent(this.ctx);
+    this.notebookWsComp = new NotebookWorkspaceComponent(this.ctx);
+    this.notebookWsComp.onStateSync = () => this.renderSidebar();
+    this.literatureComp = new LiteratureComponent(this.ctx);
+    this.proposalsComp = new ProposalsComponent(this.ctx);
+    this.grantsComp = new GrantsComponent(this.ctx);
+    this.receivablesComp = new ReceivablesComponent(this.ctx);
+    this.accountingComp = new AccountingComponent(this.ctx);
+    this.tasksComp = new TasksWorkspaceComponent(this.ctx);
+    this.creatorComp = new CreatorStudioComponent(this.ctx);
+    this.modals = null;
+
+    this._onDocClick = (e) => {
+      if (!e.target.closest(".ch-search-box")) this.headerComp.closeSearch();
+      if (!e.target.closest(".ch-tpl-anchor") && this.headerComp.templateMenuOpen) {
+        this.headerComp.closeTemplateMenu();
+      }
+      if (!e.target.closest(".ch-pop-anchor") && (this.tasksComp.moreMenuOpen || this.tasksComp.viewMenuOpen)) {
+        this.tasksComp.moreMenuOpen = false;
+        this.tasksComp.viewMenuOpen = false;
+        this.renderActiveWorkspace();
+      }
+      if (!e.target.closest(".ch-sb-pomo-anchor") && this.sidebarComp.pomoMenuOpen) {
+        this.sidebarComp.pomoMenuOpen = false;
+        this.renderSidebar();
+      }
+    };
+
+    this._onToastEvent = (e) => {
+      if (e.detail?.msg) this.showToast(e.detail.msg, e.detail.isError);
+    };
+
+    this._onKeydown = (e) => {
+      if (this.modals?.backdropEl) return;
+      if (e.altKey && e.key === "ArrowLeft") {
+        if (this.store.goBackTab()) {
+          e.preventDefault();
+        }
+      }
+    };
+  }
+
+  bindActions() {
+    const self = this;
+    this.ctx.actions = {
+      openTaskEditor: (task) => self.modals.openTaskEditor(task),
+      openQuickDateModal: (task) => self.modals.openQuickDateModal(task),
+      openStickyEditor: (note) => self.modals.openStickyEditor(note),
+      openStickyManager: () => self.modals.openStickyManager(),
+      openFocusTaskPicker: () => self.modals.openFocusTaskPicker(),
+      openSiYuanTodoScanner: () => self.modals.openSiYuanTodoScanner(),
+      openBookmarkPicker: () => self.modals.openBookmarkPicker(),
+      openNotebookWorkspace: (nb, opts = {}) => {
+        if (nb?.id) {
+          self.notebookWsComp.activeNotebookId = nb.id;
+          self.notebookWsComp.currentHpath = opts.hpath || "";
+        }
+        if (opts.showHidden !== undefined) self.notebookWsComp.showHidden = Boolean(opts.showHidden);
+        self.notebookWsComp.searchQuery = "";
+        self.notebookWsComp.viewMode = "hierarchy";
+        if (self.store.state.activeWorkspaceTab === "notebooks") {
+          self.notebookWsComp.selectNotebook(self.notebookWsComp.activeNotebookId, { hpath: self.notebookWsComp.currentHpath });
+        } else {
+          self.store.setWorkspaceTab("notebooks");
+        }
+      },
+      openNotebookModal: (nb, opts) => self.ctx.actions.openNotebookWorkspace(nb, opts),
+      openNotebookCustomizeModal: (nb) => self.modals.openNotebookCustomizeModal(nb),
+      openNewDocModal: (title, notebookId, subDir) => self.modals.openNewDocModal(title, notebookId, subDir),
+      openSceneTemplateModal: (tplKey) => self.modals.openSceneTemplateModal(tplKey),
+      openMilestoneModal: (ms) => self.modals.openMilestoneModal(ms),
+      openCustomModal: (opts) => self.modals.open(opts),
+      openDailyDigestModal: () => self.modals.openDailyDigestModal(),
+      openWeChatConfigModal: () => self.modals.openWeChatConfigModal(),
+      openDocInCreatorStudio: async (docId, docMeta = null) => {
+        if (docMeta && !self.recentDocs.some((d) => d.id === docId)) {
+          self.recentDocs = [docMeta, ...self.recentDocs];
+        }
+        self.store.setWorkspaceTab("creator");
+        await self.creatorComp.loadSiYuanDoc(docId);
+      },
+      confirmDeleteDoc: (doc, opts = {}) => {
+        self.modals.openDeleteDocConfirmModal(doc, {
+          ...opts,
+          onDeleted: async () => {
+            const deletedHpath = doc?.hpath || "";
+            if (deletedHpath && self.notebookWsComp.currentHpath === deletedHpath) {
+              const segs = deletedHpath.split("/").filter(Boolean);
+              segs.pop();
+              self.notebookWsComp.currentHpath = segs.length ? `/${segs.join("/")}` : "";
+            }
+            self.notebookWsComp.invalidateCache();
+            await self.refreshSiYuanData();
+            if (opts.onDeleted) await opts.onDeleted();
+          },
+        });
+      },
+      toggleQuickColorTheme: () => {
+        const cur = self.store.state.settings.colorTheme || "kami-ink";
+        const next = cur === "ying-brand" ? "kami-ink" : "ying-brand";
+        self.store.applyColorTheme(next);
+        self.bridge.notify(next === "ying-brand" ? "已切换为「YING 暖米靛蓝」配色" : "已切换为「纸墨青黛 · 高对比精修」配色");
+      },
+      openSettingsModal: (tab) => self.modals.openSettingsModal(tab),
+      openOrganizeDocsModal: (opts) => self.modals.openOrganizeDocsModal(opts),
+      openLiteratureModal: (doc, nbId) => self.modals.openLiteratureModal(doc, nbId || self.literatureComp.resolveNotebookId()),
+      resolveLiteratureNotebookId: () => self.literatureComp.resolveNotebookId(),
+      openGrantModal: (grant) => self.modals.openGrantModal(grant),
+      openGrantExpenseModal: (grantId, exp) => self.modals.openGrantExpenseModal(grantId, exp),
+      openExpenseMaterialsModal: (grantId, expId) => self.modals.openExpenseMaterialsModal(grantId, expId),
+      openGrantArchiveLinkModal: (grantId, archiveId) => self.modals.openGrantArchiveLinkModal(grantId, archiveId),
+      openGrantComplianceGuide: () => self.modals.openGrantComplianceGuide(),
+      openReceivableModal: (rec) => self.modals.openReceivableModal(rec),
+      openAddInstallmentModal: (rec) => self.modals.openAddInstallmentModal(rec),
+      openQuickAccountingModal: (defaults) => self.modals.openQuickAccountingModal(defaults),
+      openAccountingEditModal: (entry) => self.modals.openAccountingEditModal(entry),
+      openTransferToGrantModal: (entry) => self.modals.openTransferToGrantModal(entry),
+      openBudgetModal: () => self.modals.openBudgetModal(),
+      openDailyNote: async (dateISO) => {
+        const docId = await self.bridge.openOrCreateDailyNote(
+          self.store.state.settings.dailyNoteNotebookId,
+          dateISO,
+          {
+            onBoundNotebook: (nbId) => {
+              self.store.mutate((s) => { s.settings.dailyNoteNotebookId = nbId; }, "settings");
+            },
+          }
+        );
+        if (docId) {
+          self.overviewComp.invalidateCalendarCache();
+          await self.refreshSiYuanData();
+        }
+      },
+      startFocusForTask: (taskId) => self.focusComp.startFocusForTask(taskId),
+      refreshSiYuanData: () => self.refreshSiYuanData(),
+      refreshLiteratureDocs: () => self.refreshLiteratureDocs(),
+      selectNotebookFilter: async (nbId, nbName) => {
+        const nb = self.notebooksOverview.find((n) => n.id === nbId) || { id: nbId, name: nbName };
+        self.ctx.actions.openNotebookWorkspace(nb);
+      },
+      promptRenameTitle: () => {
+        let draft = self.store.state.settings.title || "我的工作台";
+        self.modals.open({
+          title: "修改工作台标题",
+          width: 400,
+          bodyBuilder: (body) => {
+            const inp = el("input", {
+              className: "ch-input is-lg",
+              type: "text",
+              value: draft,
+              onInput: (e) => { draft = e.target.value; },
+              onKeydown: (e) => {
+                if (e.key === "Enter") {
+                  self.store.mutate((s) => { s.settings.title = draft.trim() || "我的工作台"; }, "header");
+                  self.modals.close();
+                }
+              },
+            });
+            body.appendChild(el("div", { className: "ch-field" }, [el("label", { text: "新标题" }), inp]));
+            requestAnimationFrame(() => inp.focus());
+          },
+          footerBuilder: (foot) => {
+            foot.appendChild(el("button", { className: "ch-btn", type: "button", text: "取消", onClick: () => self.modals.close() }));
+            foot.appendChild(el("button", {
+              className: "ch-btn is-primary",
+              type: "button",
+              text: "保存",
+              onClick: () => {
+                self.store.mutate((s) => { s.settings.title = draft.trim() || "我的工作台"; }, "header");
+                self.modals.close();
+              },
+            }));
+          },
+        });
+      },
+      saveCurrentTaskView: () => {
+        let viewName = "";
+        self.modals.open({
+          title: "保存当前筛选为常用视图",
+          width: 400,
+          bodyBuilder: (body) => {
+            const inp = el("input", {
+              className: "ch-input is-lg",
+              type: "text",
+              placeholder: "例如：本周论文与财务冲刺",
+              onInput: (e) => { viewName = e.target.value; },
+            });
+            body.appendChild(el("div", { className: "ch-field" }, [el("label", { text: "视图名称" }), inp]));
+            requestAnimationFrame(() => inp.focus());
+          },
+          footerBuilder: (foot) => {
+            foot.appendChild(el("button", { className: "ch-btn", type: "button", text: "取消", onClick: () => self.modals.close() }));
+            foot.appendChild(el("button", {
+              className: "ch-btn is-primary",
+              type: "button",
+              text: "保存视图",
+              onClick: () => {
+                const clean = viewName.trim();
+                if (!clean) return;
+                self.store.mutate((s) => {
+                  const u = s.tasksUI;
+                  const existing = u.savedViews.find((v) => v.name === clean);
+                  const snap = {
+                    name: clean,
+                    focusFilter: u.focusFilter,
+                    categoryFilter: u.categoryFilter,
+                    projectFilter: u.projectFilter,
+                    priorityFilter: u.priorityFilter,
+                    showCompleted: u.showCompleted,
+                  };
+                  if (existing) Object.assign(existing, snap);
+                  else u.savedViews.push(snap);
+                  u.activeViewName = clean;
+                }, "tasks");
+                self.modals.close();
+              },
+            }));
+          },
+        });
+      },
+    };
+  }
+
+  async mount() {
+    await this.store.init();
+    this.bindActions();
+    this.buildShell();
+    this.modals = new ModalManager(this.ctx, this.rootEl);
+    this.ctx.openModal = (opts) => this.modals.open(opts);
+    this.ctx.closeModal = () => this.modals.close();
+
+    document.addEventListener("click", this._onDocClick);
+    window.addEventListener("carrot-home-toast", this._onToastEvent);
+    window.addEventListener("keydown", this._onKeydown);
+
+    if (typeof MutationObserver !== "undefined") {
+      this.themeObserver = new MutationObserver(() => this.applyAppearance());
+      this.themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-theme-mode", "data-kami-palette", "class"],
+      });
+    }
+
+    this.unsubStore = this.store.subscribe((scope) => this.renderScope(scope));
+
+    this.applyAppearance();
+    await this.refreshSiYuanData();
+    this.renderScope("all");
+  }
+
+  destroy() {
+    document.removeEventListener("click", this._onDocClick);
+    window.removeEventListener("carrot-home-toast", this._onToastEvent);
+    window.removeEventListener("keydown", this._onKeydown);
+    if (this.themeObserver) this.themeObserver.disconnect();
+    if (this.unsubStore) this.unsubStore();
+    this.focusComp.destroy();
+    this.headerComp.destroy();
+    this.modals?.destroy();
+    this.mountEl.innerHTML = "";
+  }
+
+  buildShell() {
+    this.mountEl.innerHTML = "";
+    this.rootEl = el("div", { className: "ch-workbench" });
+    this.bgEl = el("div", { className: "ch-bg-layer" });
+
+    const appShell = el("div", { className: "ch-app-shell" });
+    this.sidebarHost = el("aside", { className: "ch-sidebar-host" });
+    const workspaceShell = el("div", { className: "ch-workspace-shell" });
+
+    this.headerHost = el("header", { className: "ch-topbar-host" });
+    this.viewportHost = el("main", { className: "ch-viewport-host" });
+
+    workspaceShell.appendChild(this.headerHost);
+    workspaceShell.appendChild(this.viewportHost);
+    appShell.appendChild(this.sidebarHost);
+    appShell.appendChild(workspaceShell);
+
+    this.toastHost = el("div", { className: "ch-toast-host" });
+
+    this.rootEl.appendChild(this.bgEl);
+    this.rootEl.appendChild(appShell);
+    this.rootEl.appendChild(this.toastHost);
+    this.mountEl.appendChild(this.rootEl);
+  }
+
+  applyAppearance() {
+    if (!this.rootEl) return;
+    const s = this.store.state.settings;
+    const resolvedMode = s.colorMode === "auto" ? this.bridge.getThemeMode() : s.colorMode;
+
+    this.rootEl.dataset.preset = s.themePreset || "kami";
+    this.rootEl.dataset.palette = s.colorTheme || "kami-ink";
+    this.rootEl.dataset.font = s.fontProfile || "ying-crisp";
+    this.rootEl.dataset.mode = resolvedMode;
+    this.rootEl.dataset.wallpaper = s.wallpaperMode || "kami-paper";
+
+    const PALETTE_ACCENTS = {
+      "typora-lapis": "#4870ac",
+      "claude-desktop": "#c96442",
+      "claude-oat": "#c96442",
+      "flexoki-pine": "#2f5d50",
+      "indigo-404": "#065279",
+      "apple-notes": "#c98a1a",
+      "notion-classic": "#37352f",
+      "linear-violet": "#5e6ad2",
+      "feishu-blue": "#3370ff",
+      "kyoto-moss": "#38664e",
+      "rose-editorial": "#a34e63",
+      "warm-press": "#8c5832",
+      "swiss-slate": "#2b4c7e",
+    };
+    const activeKamiPal = document.documentElement?.getAttribute("data-kami-palette");
+    const knownDefaultAccents = new Set(Object.values(PALETTE_ACCENTS));
+    const syncedAccent =
+      (s.colorTheme || "kami-ink") !== "ying-brand" &&
+      activeKamiPal &&
+      PALETTE_ACCENTS[activeKamiPal] &&
+      (!s.accentColor || knownDefaultAccents.has(String(s.accentColor).toLowerCase()))
+        ? PALETTE_ACCENTS[activeKamiPal]
+        : (s.accentColor || "#2f5d50");
+    this.rootEl.style.setProperty("--ch-accent", syncedAccent);
+    this.rootEl.style.setProperty("--ch-card-opacity", String(s.cardOpacity ?? 0.99));
+    this.rootEl.style.setProperty("--ch-card-blur", `${s.cardBlur ?? 0}px`);
+
+    if (s.wallpaperMode === "custom" && s.wallpaperUrl) {
+      this.bgEl.style.backgroundImage = `url("${s.wallpaperUrl}")`;
+      this.bgEl.style.filter = s.wallpaperBlur ? `blur(${s.wallpaperBlur}px) scale(1.03)` : "";
+    } else {
+      this.bgEl.style.backgroundImage = "";
+      this.bgEl.style.filter = "";
+    }
+  }
+
+  async refreshSiYuanData() {
+    const dailyNb = await this.bridge.ensureDailyNoteNotebook(this.store.state.settings.dailyNoteNotebookId);
+    if (dailyNb?.id && dailyNb.id !== this.store.state.settings.dailyNoteNotebookId) {
+      this.store.state.settings.dailyNoteNotebookId = dailyNb.id;
+      this.store.scheduleSave();
+    }
+
+    this.notebookWsComp.invalidateCache();
+    this.notebooksOverview = await this.bridge.queryNotebooksOverview(3);
+    this.notebooks = this.notebooksOverview;
+    this.ctx.notebooks = this.notebooks;
+    this.ctx.notebooksOverview = this.notebooksOverview;
+    const litNbId = this.literatureComp.resolveNotebookId();
+    const [recent, nativeBm, litDocs] = await Promise.all([
+      this.bridge.queryRecentDocs(14, ""),
+      this.bridge.getSiYuanBookmarks(),
+      litNbId ? this.bridge.queryLiteratureDocs(litNbId) : Promise.resolve([]),
+    ]);
+    this.recentDocs = recent;
+    this.nativeBookmarks = nativeBm;
+    this.literatureDocs = litDocs;
+    this.overviewComp.invalidateCalendarCache();
+    this.renderSidebar();
+    this.renderHeader();
+    this.renderActiveWorkspace();
+  }
+
+  async refreshLiteratureDocs() {
+    const litNbId = this.literatureComp.resolveNotebookId();
+    this.literatureDocs = litNbId ? await this.bridge.queryLiteratureDocs(litNbId) : [];
+    this.renderSidebar();
+    this.renderActiveWorkspace();
+  }
+
+  renderSidebar() {
+    if (!this.sidebarHost) return;
+    this.sidebarComp.render(this.sidebarHost, {
+      literatureDocs: this.literatureDocs,
+      notebooksOverview: this.notebooksOverview,
+      activeNotebookId: this.notebookWsComp.activeNotebookId,
+      activeFolderHpath: this.notebookWsComp.currentHpath,
+      activeNotebookDocs: this.notebookWsComp.getActiveDocs(),
+    });
+  }
+
+  renderHeader() {
+    if (!this.headerHost) return;
+    this.headerComp.render(this.headerHost);
+  }
+
+  renderActiveWorkspace() {
+    if (!this.viewportHost) return;
+    let tab = this.store.state.activeWorkspaceTab || "overview";
+    if (tab !== "overview" && this.store.isModuleHidden(tab)) {
+      tab = "overview";
+      this.store.state.activeWorkspaceTab = "overview";
+    }
+    const isOverview = tab === "overview";
+
+    this.viewportHost.classList.toggle("is-bento-fit", isOverview);
+    this.viewportHost.innerHTML = "";
+
+    if (isOverview) {
+      this.overviewComp.renderCockpit(this.viewportHost, {
+        literatureDocs: this.literatureDocs,
+        notebooksOverview: this.notebooksOverview,
+        recentDocs: this.recentDocs,
+        nativeBookmarks: this.nativeBookmarks,
+      });
+      return;
+    }
+
+    const moduleWrap = el("div", { className: "ch-module-stage" });
+    this.viewportHost.appendChild(moduleWrap);
+
+    if (tab === "notebooks") {
+      this.notebookWsComp.render(moduleWrap);
+    } else if (tab === "literature") {
+      this.literatureComp.render(moduleWrap, this.literatureDocs);
+    } else if (tab === "proposals") {
+      this.proposalsComp.render(moduleWrap);
+    } else if (tab === "grants") {
+      this.grantsComp.render(moduleWrap);
+    } else if (tab === "creator") {
+      const mergedDocs = [...(this.recentDocs || [])];
+      const seen = new Set(mergedDocs.map((d) => d.id));
+      for (const nb of this.notebooksOverview || []) {
+        for (const d of nb.recentDocs || []) {
+          if (!seen.has(d.id)) {
+            seen.add(d.id);
+            mergedDocs.push({ ...d, box: nb.id, notebookName: nb.name });
+          }
+        }
+      }
+      this.creatorComp.render(moduleWrap, { recentDocs: mergedDocs });
+    } else if (tab === "receivables") {
+      this.receivablesComp.render(moduleWrap);
+    } else if (tab === "accounting") {
+      this.accountingComp.render(moduleWrap);
+    } else if (tab === "tasks") {
+      const card = el("section", { className: "ch-card ch-tasks-card" });
+      moduleWrap.appendChild(card);
+      this.tasksComp.render(card);
+    }
+  }
+
+  renderScope(scope = "all") {
+    this.applyAppearance();
+
+    if (scope === "theme" || scope === "header") {
+      this.renderSidebar();
+      this.renderHeader();
+      return;
+    }
+    if (scope === "tab") {
+      this.renderSidebar();
+      this.renderHeader();
+      this.renderActiveWorkspace();
+      if (this.viewportHost) this.viewportHost.scrollTop = 0;
+      return;
+    }
+    if (scope === "focus") {
+      this.renderSidebar();
+      if ((this.store.state.activeWorkspaceTab || "overview") === "tasks") this.renderActiveWorkspace();
+      return;
+    }
+    if (scope === "overview" || scope === "sticky" || scope === "bookmarks") {
+      this.renderSidebar();
+      if ((this.store.state.activeWorkspaceTab || "overview") === "overview") {
+        this.renderActiveWorkspace();
+      }
+      return;
+    }
+    if (scope === "creator") {
+      if ((this.store.state.activeWorkspaceTab || "overview") === "creator") {
+        this.renderActiveWorkspace();
+      }
+      return;
+    }
+    if (scope === "proposals") {
+      this.renderSidebar();
+      if ((this.store.state.activeWorkspaceTab || "overview") === "proposals") {
+        this.renderActiveWorkspace();
+      }
+      return;
+    }
+
+    this.renderSidebar();
+    this.renderHeader();
+    this.renderActiveWorkspace();
+  }
+
+  showToast(msg, isError = false) {
+    if (!this.toastHost) return;
+    const item = el("div", { className: `ch-toast ${isError ? "is-error" : ""}`, text: msg });
+    this.toastHost.appendChild(item);
+    setTimeout(() => {
+      item.classList.add("is-out");
+      setTimeout(() => item.remove(), 240);
+    }, 2600);
+  }
+}

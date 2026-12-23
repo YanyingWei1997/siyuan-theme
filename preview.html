@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme-mode="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>胡萝卜工作台 · 思源笔记主页预览</title>
+  <link rel="stylesheet" href="./index.css" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #f5f5f5;
+    }
+    #app {
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <script src="./index.js"></script>
+  <script>
+    (function () {
+      const { SiYuanBridge, CarrotHomeWorkbench } = window.CarrotHomeRuntime;
+      const bridge = new SiYuanBridge(null, null);
+      const wb = new CarrotHomeWorkbench(document.getElementById("app"), bridge);
+      window.__CARROT_WB__ = wb;
+      wb.mount();
+    })();
+  </script>
+</body>
+</html>
