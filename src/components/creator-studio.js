@@ -187,6 +187,10 @@ export class CreatorStudioComponent {
     this.aiFocusNote = "";
     this.aiThesis = "";
     this.aiSlidePlan = [];
+    this.aiOutline = null;
+    this.aiPreparedStats = null;
+    this.outlinePanelOpen = false;
+    this.aiProgressMsg = "";
     this.exporting = false;
     this.pushingStatus = "";
     this.brandDrawerOpen = false;
@@ -264,6 +268,9 @@ export class CreatorStudioComponent {
     this.coverSubtitle = deck.coverSubtitle || this.coverSubtitle;
     this.aiThesis = "";
     this.aiSlidePlan = [];
+    this.aiOutline = null;
+    this.aiPreparedStats = null;
+    this.outlinePanelOpen = false;
     if (this.activeCardIdx >= this.cards.length) this.activeCardIdx = 0;
   }
 
@@ -282,15 +289,55 @@ export class CreatorStudioComponent {
     bridge.notify(`已载入思源笔记「${this.docTitle}」，自动生成 ${this.cards.length} 张贴图卡片`);
   }
 
-  async runAiAdapt() {
+  async runAiOutlineAnalyze() {
     if (this.aiLoading) return;
     const { ai, bridge } = this.ctx;
     this.aiLoading = true;
+    this.aiProgressMsg = "① 正在深度通读全文、拆解章节骨架与核心论点...";
+    this.paintPreviewPane();
+    try {
+      const res = await ai.analyzeArticleForXhs(this.docTitle, this.markdown, {
+        angle: this.aiAngle,
+        focusNote: this.aiFocusNote,
+        onProgress: (msg) => {
+          this.aiProgressMsg = msg;
+          this.paintPreviewPane();
+        },
+      });
+      if (res?.ok && res.outline?.sections?.length) {
+        this.aiOutline = res.outline;
+        this.aiPreparedStats = res.prepared || null;
+        this.aiThesis = res.outline.articleThesis || "";
+        this.aiSlidePlan = res.outline.sections.map((s, i) => `P${i + 2} ${s.role || s.title}`);
+        this.outlinePanelOpen = true;
+        bridge.notify(`📋 已析出 ${res.outline.sections.length} 页重点大纲，可勾选或微调后生成贴图 ✓`);
+      } else {
+        bridge.notify(`大纲解析失败（${res?.message || "请检查 AI 连接"}）`, true);
+      }
+    } finally {
+      this.aiLoading = false;
+      this.aiProgressMsg = "";
+      if (this._host) this.render(this._host, { recentDocs: this._allDocs });
+    }
+  }
+
+  async runAiAdapt({ useOutline = false } = {}) {
+    if (this.aiLoading) return;
+    const { ai, bridge } = this.ctx;
+    this.aiLoading = true;
+    this.aiProgressMsg = useOutline
+      ? "正在按已确认的重点大纲对照原文证据精写卡片..."
+      : "正在解析文章结构与核心重点...";
     if (this._host) this.render(this._host, { recentDocs: this._allDocs });
     try {
       const res = await ai.adaptForXiaohongshu(this.docTitle, this.markdown, {
         angle: this.aiAngle,
         focusNote: this.aiFocusNote,
+        outline: useOutline ? this.aiOutline : null,
+        onProgress: (msg) => {
+          this.aiProgressMsg = msg;
+          this.paintPreviewPane();
+        },
       });
       if (res?.deck?.cards?.length) {
         this.cards = res.deck.cards;
@@ -298,18 +345,28 @@ export class CreatorStudioComponent {
         this.coverSubtitle = res.deck.coverSubtitle || this.coverSubtitle;
         this.aiThesis = res.source === "ai" ? (res.deck.thesis || "") : "";
         this.aiSlidePlan = res.source === "ai" && Array.isArray(res.deck.slidePlan) ? res.deck.slidePlan : [];
+        if (res.deck.outline) this.aiOutline = res.deck.outline;
+        this.outlinePanelOpen = false;
         this.activeCardIdx = 0;
         const angleLbl = XHS_REWRITE_ANGLES.find((a) => a.key === this.aiAngle)?.label || "忠实提炼";
         if (res.source === "ai") {
-          bridge.notify(`✨ AI 已按「${angleLbl}」生成 ${this.cards.length} 张干货贴图与配文 ✓`);
+          const modeHint = res.twoStage ? "两阶段深度提炼" : angleLbl;
+          bridge.notify(
+            res.partialFallback
+              ? `✨ ${res.partialFallback}（共 ${this.cards.length} 张）`
+              : `✨ AI 已通过「${modeHint}」生成 ${this.cards.length} 张干货贴图与配文 ✓`
+          );
         } else if (res.fallbackReason) {
           bridge.notify(`AI 改写失败（${res.fallbackReason}），已先用本地规则拆解`, true);
         } else {
           bridge.notify(`⚡ 本地拆解生成 ${this.cards.length} 张贴图（配置 AI Key 后支持深度提炼）`);
         }
+      } else if (res?.fallbackReason) {
+        bridge.notify(res.fallbackReason, true);
       }
     } finally {
       this.aiLoading = false;
+      this.aiProgressMsg = "";
       if (this._host) this.render(this._host, { recentDocs: this._allDocs });
     }
   }
@@ -1099,6 +1156,14 @@ export class CreatorStudioComponent {
             onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) this.runAiAdapt(); },
           }),
           el("button", {
+            className: "ch-mini-text-btn ch-cr-focus-go",
+            type: "button",
+            disabled: this.aiLoading,
+            title: "复杂/长文推荐：先让 AI 通读全文析出重点大纲，勾选并微调每页重点后再成图",
+            text: this.aiLoading ? "解析中..." : "📋 先析大纲",
+            onClick: () => this.runAiOutlineAnalyze(),
+          }),
+          el("button", {
             className: "ch-mini-text-btn is-accent ch-cr-focus-go",
             type: "button",
             disabled: this.aiLoading,
@@ -1108,16 +1173,182 @@ export class CreatorStudioComponent {
         ])
       );
 
+      // Live Two-Stage Progress Banner (shows exact stage on complex/long notes!)
+      if (this.aiLoading && this.aiProgressMsg) {
+        this.previewPaneEl.appendChild(
+          el("div", { className: "ch-cr-ai-progress", text: this.aiProgressMsg })
+        );
+      }
+
+      // Interactive Outline Workbench (expandable for complex/long notes!)
+      if (this.aiOutline && this.outlinePanelOpen) {
+        const out = this.aiOutline;
+        const secs = out.sections || [];
+        const keptCount = secs.filter((s) => s.keep !== false).length;
+        const statsParts = [];
+        if (this.aiPreparedStats?.rawChars) statsParts.push(`原文 ${this.aiPreparedStats.rawChars} 字`);
+        if (this.aiPreparedStats?.sectionCount) statsParts.push(`${this.aiPreparedStats.sectionCount} 章节`);
+        if (this.aiPreparedStats?.tableCount) statsParts.push(`${this.aiPreparedStats.tableCount} 表格`);
+        if (this.aiPreparedStats?.compactedCodeBlocks) statsParts.push(`压缩 ${this.aiPreparedStats.compactedCodeBlocks} 段代码`);
+
+        this.previewPaneEl.appendChild(
+          el("div", { className: "ch-cr-outline-panel" }, [
+            el("div", { className: "ch-cr-outline-head" }, [
+              el("div", { className: "ch-cr-outline-title-row" }, [
+                el("span", { className: "ch-cr-thesis-tag", text: `重点大纲 · ${out.articleType || "深度拆解"}` }),
+                statsParts.length ? el("span", { className: "ch-cr-outline-stats", text: statsParts.join(" · ") }) : null,
+              ]),
+              el("button", {
+                className: "ch-mini-text-btn",
+                type: "button",
+                text: "收起大纲",
+                onClick: () => {
+                  this.outlinePanelOpen = false;
+                  this.paintPreviewPane();
+                },
+              }),
+            ]),
+            el("input", {
+              className: "ch-input",
+              type: "text",
+              placeholder: "全文一句话核心主线（决定全套卡片的叙事焦点）",
+              value: out.articleThesis || "",
+              onInput: (e) => {
+                out.articleThesis = e.target.value;
+                this.aiThesis = e.target.value;
+              },
+            }),
+            el("div", { className: "ch-cr-outline-list" }, secs.map((sec, sIdx) =>
+              el("div", { className: `ch-cr-outline-row ${sec.keep === false ? "is-skipped" : ""}` }, [
+                el("input", {
+                  className: "ch-cr-outline-chk",
+                  type: "checkbox",
+                  checked: sec.keep !== false,
+                  title: "勾选则生成此页，取消勾选则跳过",
+                  onChange: (e) => {
+                    sec.keep = e.target.checked;
+                    this.paintPreviewPane();
+                  },
+                }),
+                el("div", { className: "ch-cr-outline-fields" }, [
+                  el("div", { className: "ch-cr-outline-top" }, [
+                    el("input", {
+                      className: "ch-input ch-cr-outline-role",
+                      type: "text",
+                      placeholder: "标签",
+                      value: sec.role || "",
+                      onInput: (e) => { sec.role = e.target.value; },
+                    }),
+                    el("input", {
+                      className: "ch-input",
+                      type: "text",
+                      placeholder: "这一页的核心结论标题",
+                      value: sec.title || "",
+                      onInput: (e) => { sec.title = e.target.value; },
+                    }),
+                    el("select", {
+                      className: "ch-input ch-cr-outline-layout",
+                      onChange: (e) => { sec.preferLayout = e.target.value; },
+                    }, XHS_LAYOUT_OPTIONS.map((opt) =>
+                      el("option", { value: opt.key, text: opt.label, selected: (sec.preferLayout || "points") === opt.key })
+                    )),
+                  ]),
+                  el("input", {
+                    className: "ch-input ch-cr-outline-facts",
+                    type: "text",
+                    placeholder: "本页必须保留的原文硬事实/数字/原话（用「；」分隔）",
+                    value: (sec.keyFacts || []).join("；"),
+                    onInput: (e) => {
+                      sec.keyFacts = e.target.value.split(/[；;]/).map((x) => x.trim()).filter(Boolean);
+                    },
+                  }),
+                ]),
+                el("div", { className: "ch-cr-outline-row-acts" }, [
+                  sIdx > 0
+                    ? el("button", {
+                        className: "ch-mini-text-btn",
+                        type: "button",
+                        text: "↑",
+                        title: "上移",
+                        onClick: () => {
+                          [secs[sIdx - 1], secs[sIdx]] = [secs[sIdx], secs[sIdx - 1]];
+                          this.paintPreviewPane();
+                        },
+                      })
+                    : null,
+                  sIdx < secs.length - 1
+                    ? el("button", {
+                        className: "ch-mini-text-btn",
+                        type: "button",
+                        text: "↓",
+                        title: "下移",
+                        onClick: () => {
+                          [secs[sIdx + 1], secs[sIdx]] = [secs[sIdx], secs[sIdx + 1]];
+                          this.paintPreviewPane();
+                        },
+                      })
+                    : null,
+                ]),
+              ])
+            )),
+            out.dropNoise?.length
+              ? el("div", {
+                  className: "ch-cr-outline-noise",
+                  text: `已自动过滤噪音：${out.dropNoise.join(" · ")}`,
+                })
+              : null,
+            el("div", { className: "ch-cr-outline-foot" }, [
+              el("button", {
+                className: "ch-mini-text-btn",
+                type: "button",
+                text: "+ 增加一页重点",
+                onClick: () => {
+                  secs.push({
+                    id: `sec-${Date.now()}`,
+                    keep: true,
+                    role: "补充重点",
+                    title: "补充本页核心结论",
+                    lead: "",
+                    keyFacts: [],
+                    preferLayout: "points",
+                    sourceRefs: [],
+                  });
+                  this.paintPreviewPane();
+                },
+              }),
+              el("button", {
+                className: "ch-btn is-primary is-sm",
+                type: "button",
+                disabled: this.aiLoading || keptCount === 0,
+                text: this.aiLoading ? "正在按大纲成图..." : `✨ 按确认大纲生成贴图（已选 ${keptCount} 页）`,
+                onClick: () => this.runAiAdapt({ useOutline: true }),
+              }),
+            ]),
+          ])
+        );
+      }
+
       // AI-extracted Thesis & Non-Overlapping Slide Map strip (instant transparency on what focus AI picked!)
-      if (this.aiThesis) {
+      if (this.aiThesis && !this.outlinePanelOpen) {
         this.previewPaneEl.appendChild(
           el("div", { className: "ch-cr-thesis-strip" }, [
             el("div", { className: "ch-cr-thesis-main" }, [
               el("span", { className: "ch-cr-thesis-tag", text: "AI 抓取主线" }),
               el("span", { className: "ch-cr-thesis-text", text: this.aiThesis }),
+              this.aiOutline
+                ? el("button", {
+                    className: "ch-mini-text-btn",
+                    type: "button",
+                    text: `调整大纲 (${(this.aiOutline.sections || []).length}页)`,
+                    onClick: () => {
+                      this.outlinePanelOpen = true;
+                      this.paintPreviewPane();
+                    },
+                  })
+                : null,
             ]),
             this.aiSlidePlan?.length
-              ? el("div", { className: "ch-cr-thesis-plan" }, this.aiSlidePlan.slice(0, 8).map((step, sIdx) =>
+              ? el("div", { className: "ch-cr-thesis-plan" }, this.aiSlidePlan.slice(0, 10).map((step, sIdx) =>
                   el("button", {
                     className: `ch-cr-plan-chip ${this.activeCardIdx === sIdx + 1 ? "is-active" : ""}`,
                     type: "button",

@@ -277,6 +277,11 @@ export function cleanSiYuanMarkdown(raw = "") {
   txt = txt.replace(/\s*\{:[^}\n]*id="[^"]+"[^}\n]*\}/g, "");
   // Convert SiYuan block refs ((id "Title")) -> Title
   txt = txt.replace(/\(\([0-9a-zA-Z-]{10,}\s+["']([^"']+)["']\)\)/g, "$1");
+  // Convert GitHub/SiYuan callout markers `> [!tip] Title` -> `> Title`
+  txt = txt.replace(/^>\s*\[!(?:info|tip|note|warning|important|caution|abstract|summary|question|quote)\]\s*/gim, "> ");
+  // Strip inline HTML break/span/kbd tags while preserving text
+  txt = txt.replace(/<br\s*\/?>/gi, "\n");
+  txt = txt.replace(/<\/?(?:span|kbd|mark|u|sup|sub|font|div|p|center|small)[^>]*>/gi, "");
   // Strip zero-width spaces
   txt = txt.replace(/\u200B/g, "");
   return txt.trim();
@@ -286,6 +291,7 @@ function stripInlineMdForCanvas(str = "") {
   return String(str || "")
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, "")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/<[^>]+>/g, "")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/__([^_]+)__/g, "$1")

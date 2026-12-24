@@ -5311,6 +5311,11 @@ function cleanSiYuanMarkdown(raw = "") {
   txt = txt.replace(/\s*\{:[^}\n]*id="[^"]+"[^}\n]*\}/g, "");
   // Convert SiYuan block refs ((id "Title")) -> Title
   txt = txt.replace(/\(\([0-9a-zA-Z-]{10,}\s+["']([^"']+)["']\)\)/g, "$1");
+  // Convert GitHub/SiYuan callout markers `> [!tip] Title` -> `> Title`
+  txt = txt.replace(/^>\s*\[!(?:info|tip|note|warning|important|caution|abstract|summary|question|quote)\]\s*/gim, "> ");
+  // Strip inline HTML break/span/kbd tags while preserving text
+  txt = txt.replace(/<br\s*\/?>/gi, "\n");
+  txt = txt.replace(/<\/?(?:span|kbd|mark|u|sup|sub|font|div|p|center|small)[^>]*>/gi, "");
   // Strip zero-width spaces
   txt = txt.replace(/\u200B/g, "");
   return txt.trim();
@@ -5320,6 +5325,7 @@ function stripInlineMdForCanvas(str = "") {
   return String(str || "")
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, "")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/<[^>]+>/g, "")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/__([^_]+)__/g, "$1")
@@ -8360,6 +8366,247 @@ function extractMarkdownOutline(cleanMd = "") {
   return parts.join("\n");
 }
 
+function extractTablesFromMarkdown(md = "") {
+  const lines = String(md || "").split("\n");
+  const tables = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i].trim();
+    if (/^\|.+\|$/.test(l) && i + 1 < lines.length && /^\|[\s:|-]+\|$/.test(lines[i + 1].trim())) {
+      const start = i;
+      i += 2;
+      while (i < lines.length && /^\|.+\|$/.test(lines[i].trim())) i++;
+      tables.push(lines.slice(start, i).join("\n"));
+      i--;
+    }
+  }
+  return tables;
+}
+
+function compressSectionToBudget(text = "", budget = 1400) {
+  const s = String(text || "").trim();
+  if (s.length <= budget) return s;
+  const blocks = s.split(/\n{2,}/).map((b) => b.trim()).filter(Boolean);
+  if (blocks.length <= 2) {
+    const head = Math.round(budget * 0.65);
+    const tail = Math.max(120, budget - head - 20);
+    return `${s.slice(0, head)}\n[…中段已压缩…]\n${s.slice(-tail)}`;
+  }
+
+  // Always prioritize: opening paragraph, tables, bullet/numbered/bold/quote highlights, and closing paragraph!
+  const chosen = new Set([0, blocks.length - 1]);
+  const scored = [];
+  for (let i = 1; i < blocks.length - 1; i++) {
+    const b = blocks[i];
+    let score = 0;
+    if (/^\|.+\|\n\|[\s:|-]+\|/m.test(b)) score += 100; // Markdown table
+    if (/^#{1,4}\s+/.test(b)) score += 80;              // Subheading
+    if (/^[-*+]\s+|^\d+\.\s+/m.test(b)) score += 50;    // Structured list
+    if (/\*\*[^*]{2,30}\*\*|【[^】]{2,16}】/.test(b)) score += 35; // Highlighted terms
+    if (/^>\s*/.test(b)) score += 30;                   // Callout/quote
+    if (/\d+(?:\.\d+)?%|\d+倍|\d+个/.test(b)) score += 25; // Concrete metrics
+    scored.push({ idx: i, score, len: b.length });
+  }
+  scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+
+  let used = blocks[0].length + blocks[blocks.length - 1].length + 20;
+  for (const item of scored) {
+    if (used + Math.min(item.len, 520) <= budget) {
+      chosen.add(item.idx);
+      used += Math.min(item.len, 520) + 2;
+    }
+  }
+  const ordered = [...chosen].sort((a, b) => a - b);
+  const out = [];
+  let prev = -1;
+  for (const idx of ordered) {
+    if (prev >= 0 && idx > prev + 1) out.push("…");
+    const blk = blocks[idx];
+    const isTable = /^\|.+\|\n\|[\s:|-]+\|/m.test(blk);
+    out.push(!isTable && blk.length > 520 ? `${blk.slice(0, 480)}…` : blk);
+    prev = idx;
+  }
+  const joined = out.join("\n\n");
+  return joined.length > budget + 180 ? `${joined.slice(0, budget)}…` : joined;
+}
+
+/* Smart Complex-Document Preprocessor:
+   1. Compacts verbose code blocks, base64/asset images, and HTML noise
+   2. Splits entire article into S1..Sn sections (even headingless long essays!)
+   3. Builds a full-span proportional digest that NEVER silently chops off the second half! */
+function prepareComplexArticleForAI(docTitle = "", rawMarkdown = "", { maxDigestChars = 11500 } = {}) {
+  const clean = cleanSiYuanMarkdown(rawMarkdown || "");
+  const rawChars = clean.length;
+
+  let compactedCodeBlocks = 0;
+  let strippedImages = 0;
+
+  // Compact long fenced code blocks (>6 lines or >260 chars) so code syntax doesn't eat 80% of the LLM budget
+  let sanitized = clean.replace(/```([^\n`]*)\n([\s\S]*?)```/g, (match, lang, code) => {
+    const codeLines = String(code || "").split("\n");
+    if (codeLines.length <= 6 && code.length <= 260) return match;
+    compactedCodeBlocks++;
+    const preview = codeLines
+      .map((l) => l.trim())
+      .filter((l) => l && !/^(\/\/|#\s|--|\/\*|\*)/.test(l))
+      .slice(0, 2)
+      .join(" ; ")
+      .slice(0, 90);
+    return `\n[代码块(${(lang || "code").trim() || "code"}, 共${codeLines.length}行)${preview ? `：${preview}` : ""}]\n`;
+  });
+
+  // Replace markdown images (keep meaningful alt text >= 4 chars, drop raw paths / base64 URIs)
+  sanitized = sanitized.replace(/!\[([^\]]*)\]\([^)]+\)/g, (_, alt) => {
+    strippedImages++;
+    const a = String(alt || "").trim();
+    if (a.length >= 4 && !/^image|img|screenshot|微信图片|截屏|paste/i.test(a)) {
+      return `[配图：${a.slice(0, 40)}]`;
+    }
+    return "";
+  });
+
+  // Strip raw HTML <img> tags and base64 blobs
+  sanitized = sanitized.replace(/<img[^>]*>/gi, () => {
+    strippedImages++;
+    return "";
+  });
+  sanitized = sanitized.replace(/data:image\/[a-z+]+;base64,[A-Za-z0-9+/=]+/gi, "[内嵌图片]");
+  sanitized = sanitized.replace(/\n{3,}/g, "\n\n").trim();
+
+  // Split into sections by H1-H3 headings
+  const lines = sanitized.split("\n");
+  const rawSections = [];
+  let curHeading = "开头引入";
+  let curBuf = [];
+  let inCode = false;
+
+  const pushSec = () => {
+    const text = curBuf.join("\n").trim();
+    if (text) {
+      rawSections.push({ heading: curHeading, text });
+    }
+    curBuf = [];
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    if (/^\s*```/.test(ln)) inCode = !inCode;
+    if (!inCode && /^#{1,3}\s+/.test(ln.trim())) {
+      const h = ln.trim().replace(/^#{1,3}\s+/, "").replace(/[*`]/g, "").trim();
+      // Skip duplicate H1 identical to docTitle at very top
+      if (rawSections.length === 0 && !curBuf.join("").trim() && h === String(docTitle || "").trim()) {
+        continue;
+      }
+      pushSec();
+      curHeading = h || `章节 ${rawSections.length + 1}`;
+      continue;
+    }
+    curBuf.push(ln);
+  }
+  pushSec();
+
+  // Fallback for headingless long complex essays (>1400 chars with <=1 section): chunk evenly by paragraphs!
+  let finalRawSections = rawSections;
+  if (rawSections.length <= 1 && sanitized.length > 1400) {
+    const paras = sanitized.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+    const targetChunkChars = Math.max(850, Math.ceil(sanitized.length / Math.min(8, Math.max(3, Math.ceil(sanitized.length / 1100)))));
+    finalRawSections = [];
+    let chunk = [];
+    let chunkLen = 0;
+    for (const p of paras) {
+      if (chunkLen >= targetChunkChars && chunk.length) {
+        finalRawSections.push({ heading: `段落组 ${finalRawSections.length + 1}`, text: chunk.join("\n\n") });
+        chunk = [];
+        chunkLen = 0;
+      }
+      chunk.push(p);
+      chunkLen += p.length;
+    }
+    if (chunk.length) {
+      finalRawSections.push({ heading: `段落组 ${finalRawSections.length + 1}`, text: chunk.join("\n\n") });
+    }
+  }
+
+  // Merge overly tiny trailing stub sections or cap extreme section counts (>16) cleanly
+  if (finalRawSections.length > 16) {
+    const merged = [];
+    const step = Math.ceil(finalRawSections.length / 12);
+    for (let i = 0; i < finalRawSections.length; i += step) {
+      const group = finalRawSections.slice(i, i + step);
+      merged.push({
+        heading: group.map((g) => g.heading).join(" / ").slice(0, 42),
+        text: group.map((g) => `### ${g.heading}\n${g.text}`).join("\n\n"),
+      });
+    }
+    finalRawSections = merged;
+  }
+
+  let tableCount = 0;
+  const sections = finalRawSections.map((s, idx) => {
+    const tables = extractTablesFromMarkdown(s.text);
+    tableCount += tables.length;
+    return {
+      id: `S${idx + 1}`,
+      heading: s.heading,
+      rawText: s.text,
+      charCount: s.text.length,
+      tables,
+      hasCode: /```|\[代码块\(/.test(s.text),
+    };
+  });
+
+  const cleanedChars = sections.reduce((sum, s) => sum + s.charCount, 0);
+  const outlineSummary = sections
+    .map((s) => `- [${s.id}] ${s.heading}（约${s.charCount}字${s.tables.length ? ` · 含${s.tables.length}个表格` : ""}${s.hasCode ? " · 含代码" : ""}）`)
+    .join("\n");
+
+  // Build full-span proportional digest: EVERY section S1..Sn gets representation (ZERO tail amputation!)
+  let digestParts = [];
+  if (cleanedChars <= maxDigestChars) {
+    digestParts = sections.map((s) => `=== [${s.id}] ${s.heading} ===\n${s.rawText}`);
+  } else {
+    const totalWeight = sections.reduce((sum, s, i) => {
+      const bonus = i === 0 || i === sections.length - 1 ? 1.25 : s.tables.length ? 1.2 : 1.0;
+      return sum + Math.max(250, s.charCount) * bonus;
+    }, 0) || 1;
+    digestParts = sections.map((s, i) => {
+      const bonus = i === 0 || i === sections.length - 1 ? 1.25 : s.tables.length ? 1.2 : 1.0;
+      const budget = Math.max(420, Math.floor((Math.max(250, s.charCount) * bonus / totalWeight) * maxDigestChars));
+      const body = compressSectionToBudget(s.rawText, budget);
+      return `=== [${s.id}] ${s.heading} ===\n${body}`;
+    });
+  }
+
+  const isComplex = rawChars >= 2200 || sections.length >= 4 || tableCount >= 1 || compactedCodeBlocks >= 1;
+
+  return {
+    rawChars,
+    cleanedChars,
+    isComplex,
+    sectionCount: sections.length,
+    tableCount,
+    compactedCodeBlocks,
+    strippedImages,
+    sections,
+    outlineSummary,
+    digestText: digestParts.join("\n\n"),
+  };
+}
+
+function collectSectionEvidence(prepared, sourceRefs = [], budgetPerSlide = 2400) {
+  const refs = Array.isArray(sourceRefs)
+    ? sourceRefs
+    : String(sourceRefs || "").match(/S\d+/gi) || [];
+  const normRefs = [...new Set(refs.map((r) => String(r).toUpperCase().trim()))];
+  const matched = normRefs
+    .map((id) => (prepared?.sections || []).find((s) => s.id === id))
+    .filter(Boolean);
+  if (!matched.length) return "";
+  const perBudget = Math.max(500, Math.floor(budgetPerSlide / matched.length));
+  return matched
+    .map((s) => `[${s.id} ${s.heading}]\n${compressSectionToBudget(s.rawText, perBudget)}`)
+    .join("\n\n");
+}
+
 function cleanCardText(s = "") {
   return String(s || "")
     .replace(/^#{1,6}\s+/, "")
@@ -9370,8 +9617,352 @@ class AIEngine {
     return { source: "local", module: "task", ...task };
   }
 
-  /* 8. Adapt Academic / Teaching SiYuan Note into Xiaohongshu Swipe Cards + Caption + Hashtags */
-  async adaptForXiaohongshu(docTitle, rawMarkdown, { angle = "faithful", focusNote = "" } = {}) {
+  /* 8A. Stage 1 — Deep Structural Outline Analysis for Complex / Long Articles */
+  async analyzeArticleForXhs(docTitle, rawMarkdown, { angle = "faithful", focusNote = "", onProgress = null } = {}) {
+    const prepared = prepareComplexArticleForAI(docTitle, rawMarkdown);
+    const angleObj = XHS_REWRITE_ANGLES.find((a) => a.key === angle) || XHS_REWRITE_ANGLES[0];
+    const userFocus = String(focusNote || "").trim();
+
+    if (!this.isConfigured() || prepared.rawChars < 20) {
+      const localDeck = parseMarkdownToXhsDeck(docTitle, cleanSiYuanMarkdown(rawMarkdown || ""));
+      const localSections = localDeck.cards
+        .filter((c) => c.type === "content")
+        .map((c, idx) => ({
+          id: `sec-${idx + 1}`,
+          keep: true,
+          role: c.badge || `要点 ${idx + 1}`,
+          title: c.heading || `核心要点 ${idx + 1}`,
+          lead: c.subtitle || "",
+          keyFacts: (c.bullets || []).slice(0, 3),
+          preferLayout: c.layout || "points",
+          sourceRefs: prepared.sections[idx] ? [prepared.sections[idx].id] : [],
+        }));
+      return {
+        ok: true,
+        source: "local",
+        prepared,
+        outline: {
+          articleType: "笔记拆解",
+          articleThesis: localDeck.coverSubtitle || docTitle || "核心要点拆解",
+          coreHook: localDeck.cards[0]?.heading || docTitle || "核心拆解",
+          coverSubtitle: localDeck.coverSubtitle || "",
+          sections: localSections,
+          dropNoise: [],
+          outroResource: "",
+        },
+      };
+    }
+
+    onProgress?.(
+      `① 正在深度通读全文结构（${prepared.rawChars} 字 · ${prepared.sectionCount} 节${prepared.tableCount ? ` · ${prepared.tableCount} 表格` : ""}${prepared.compactedCodeBlocks ? ` · 已压缩 ${prepared.compactedCodeBlocks} 段长代码` : ""}）...`
+    );
+
+    const targetSlideHint =
+      prepared.cleanedChars >= 5000 || prepared.sectionCount >= 6
+        ? "5–7 页（长复杂文可以多给 1–2 页，把真正重要的内容拆透，不要硬塞成 3 页）"
+        : "3–5 页（精炼不注水，每页讲透一件事）";
+
+    const sys = `你是顶级知识博主主编，正在执行【两阶段贴图制作的第 1 步：复杂长文深度拆纲】。
+现在你不需要写最终文案或标签，只需要把这篇可能很长、很复杂的文章彻底读懂，分离「核心干货 vs 铺垫噪音」，产出一份**结构极清、零遗漏、零跨页重复**的贴图大纲。
+
+【拆纲铁律】
+1. **通读 S1 到最后一节**：文章已被按章节切成 [S1]..[Sn] 并保留了全文首尾与表格。绝不能只看开头，必须把中后段的关键机制、实验/对比结果、实操与避坑全部纳入主线！
+2. **明确分离噪音**：把开场铺垫、重复举例、冗长代码细节、文末求点赞/求在看归入 \`dropNoise\`，不要让它们占页。
+3. **每页唯一职责（零重复）**：规划 ${targetSlideHint}，每页必须对应完全不同的叙事职责（如：痛点冲突 / 核心原理 / 方案对比表 / 实操步骤 / 真实案例 / 关键避坑），并用 \`sourceRefs\` 精确标出它来自原文哪几节（如 ["S2","S3"]）。
+4. **提取原文硬证据 (\`keyFacts\`)**：每页列出 2–4 条**原文里的具体事实、数字、工具名、原话或表格要点**（说人话、严禁 AI 官腔四字词如失守/失配/赋能/抓手），供第 2 步高保真成图。
+5. **保留封面真钩子**：\`coreHook\` 必须保留原文最抓人的具体主体、痛点或反差（用【】标出 1 个核心实体/关键词）。
+6. **当前提炼视角（${angleObj.label}）**：${angleObj.instruction}
+${userFocus ? `7. **用户特别指定的重点方向（最高优先级）**：${userFocus}` : ""}
+
+请严格输出纯 JSON：
+{
+  "articleType": "2-6字文章类型，如 工具教程 / 论文拆解 / 深度评测 / 方法论复盘",
+  "articleThesis": "20-45字一句话大白话讲透全文最核心的判断或价值",
+  "coreHook": "12-24字保留原文主体与痛点钩子的封面主标题（含1个【关键词】）",
+  "coverSubtitle": "14-32字说人话的副标题",
+  "sections": [
+    {
+      "role": "2-5字板块标签（如 痛点直击 / 核心原理 / 方案对比 / 实操顺序 / 关键避坑）",
+      "title": "8-18字带结论的本页主标题（说人话）",
+      "lead": "16-38字一句话点透这页的核心观点",
+      "keyFacts": ["原文硬事实/数字/步骤/原话1", "原文硬事实2"],
+      "preferLayout": "points|steps|table|compare|keynote|quote|dark",
+      "sourceRefs": ["S1"]
+    }
+  ],
+  "dropNoise": ["简述已剔除的铺垫/重复/长代码/推广话术"],
+  "outroResource": "原文里的论文/开源仓库/工具地址（没有留空）"
+}`;
+
+    const userPrompt = [
+      `文章标题：${docTitle || "未命名"}`,
+      `原文规模：${prepared.rawChars} 字，共 ${prepared.sectionCount} 个章节${prepared.tableCount ? `，含 ${prepared.tableCount} 个表格` : ""}`,
+      `\n全文目录结构：\n${prepared.outlineSummary}`,
+      userFocus ? `\n用户重点要求：${userFocus}` : "",
+      `\n全文结构化正文（已覆盖 S1 至最后一节）：\n${prepared.digestText}`,
+    ].filter(Boolean).join("\n");
+
+    const raw = await this.callLLM(sys, userPrompt, { timeoutMs: 110000, temperature: 0.18 });
+    const parsed = safeParseJson(raw);
+    if (!parsed || !Array.isArray(parsed.sections) || !parsed.sections.length) {
+      return {
+        ok: false,
+        source: "error",
+        prepared,
+        message: this._lastError || "AI 大纲解析未返回有效结构",
+      };
+    }
+
+    const validLayouts = ["points", "steps", "dark", "quote", "compare", "table", "keynote"];
+    const sections = parsed.sections.slice(0, 10).map((sec, idx) => ({
+      id: `sec-${idx + 1}`,
+      keep: true,
+      role: cleanCardText(sec.role || `要点 ${idx + 1}`).slice(0, 10),
+      title: cleanCardText(sec.title || `核心要点 ${idx + 1}`),
+      lead: cleanCardText(sec.lead || ""),
+      keyFacts: Array.isArray(sec.keyFacts) ? sec.keyFacts.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 5) : [],
+      preferLayout: validLayouts.includes(sec.preferLayout) ? sec.preferLayout : "points",
+      sourceRefs: Array.isArray(sec.sourceRefs)
+        ? sec.sourceRefs.map((r) => String(r).toUpperCase().trim()).filter(Boolean)
+        : String(sec.sourceRefs || "").match(/S\d+/gi)?.map((r) => r.toUpperCase()) || [],
+    }));
+
+    return {
+      ok: true,
+      source: "ai",
+      prepared,
+      outline: {
+        articleType: cleanCardText(parsed.articleType || "深度拆解"),
+        articleThesis: cleanCardText(parsed.articleThesis || parsed.coverSubtitle || docTitle),
+        coreHook: cleanCardText(parsed.coreHook || docTitle),
+        coverSubtitle: cleanCardText(parsed.coverSubtitle || parsed.articleThesis || ""),
+        sections,
+        dropNoise: Array.isArray(parsed.dropNoise) ? parsed.dropNoise.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 5) : [],
+        outroResource: cleanCardText(parsed.outroResource || ""),
+      },
+    };
+  }
+
+  /* 8B. Stage 2 — High-Fidelity Card Generation Strictly Grounded in Confirmed Outline & Exact Source Sections */
+  async generateDeckFromOutline(docTitle, rawMarkdown, outline, { angle = "faithful", focusNote = "", prepared = null, onProgress = null } = {}) {
+    const prep = prepared || prepareComplexArticleForAI(docTitle, rawMarkdown);
+    const creator = this.store.state.creator || {};
+    const authorName = creator.authorName || "创作者";
+    const authorBio = creator.authorBio || "教学 · 科研 · AI 效率实践";
+    const angleObj = XHS_REWRITE_ANGLES.find((a) => a.key === angle) || XHS_REWRITE_ANGLES[0];
+    const userFocus = String(focusNote || "").trim();
+
+    const keptSections = (outline?.sections || []).filter((s) => s && s.keep !== false);
+    if (!keptSections.length) {
+      return { source: "error", fallbackReason: "大纲中至少需要勾选 1 页重点内容" };
+    }
+
+    // Helper: direct deterministic card builder from Stage 1 outline (resilient fallback if Stage 2 ever times out!)
+    const materializeFromOutline = () => {
+      const coverHl = keptSections.slice(0, 2).map((s) => s.title || s.lead).filter(Boolean);
+      const cards = [
+        {
+          id: "card-cover",
+          type: "cover",
+          layout: "cover",
+          badge: outline.articleType || "笔记卡片",
+          heading: cleanCardText(outline.coreHook || docTitle || "核心拆解"),
+          subtitle: cleanCardText(outline.coverSubtitle || outline.articleThesis || ""),
+          bullets: coverHl,
+          takeaway: coverHl.join(" · "),
+        },
+        ...keptSections.map((sec, idx) => ({
+          id: `card-${idx + 1}`,
+          type: "content",
+          layout: sec.preferLayout === "table" ? "compare" : (sec.preferLayout || "points"),
+          badge: cleanCardText(sec.role || `PART ${String(idx + 1).padStart(2, "0")}`),
+          heading: cleanCardText(sec.title || `要点 ${idx + 1}`),
+          subtitle: cleanCardText(sec.lead || ""),
+          bullets: (sec.keyFacts || []).slice(0, 4),
+          tableData: null,
+          takeaway: "",
+        })),
+        {
+          id: "card-outro",
+          type: "outro",
+          layout: "outro",
+          badge: "总结与延伸",
+          heading: cleanCardText(outline.articleThesis || "把核心逻辑理清，复杂问题也能一页看透。"),
+          subtitle: `关注 ${authorName} · ${authorBio}`,
+          bullets: [],
+          takeaway: cleanCardText(outline.outroResource || "觉得有启发欢迎收藏备用，评论区交流你的实践经验"),
+        },
+      ];
+      return {
+        title: String(outline.coreHook || docTitle || "").replace(/[【】]/g, ""),
+        coverSubtitle: cleanCardText(outline.coverSubtitle || outline.articleThesis || ""),
+        thesis: cleanCardText(outline.articleThesis || ""),
+        slidePlan: keptSections.map((s, i) => `P${i + 2} ${s.role || s.title}`),
+        outline,
+        cards,
+        xhsCaption: `${outline.coreHook || docTitle}\n\n${outline.articleThesis || ""}\n\n${keptSections.map((s, i) => `${i + 1}. ${s.title}`).join("\n")}\n\n#干货分享 #知识管理 #思源笔记`,
+        hashtags: ["#干货分享", "#知识管理", "#思源笔记"],
+      };
+    };
+
+    if (!this.isConfigured()) {
+      return { source: "local", deck: materializeFromOutline() };
+    }
+
+    onProgress?.(`② 主线已定，正在对照原文证据精写 ${keptSections.length} 张内容卡片与配文...`);
+
+    const perSlideBudget = Math.max(900, Math.min(2400, Math.floor(11000 / Math.max(1, keptSections.length))));
+    const slideBriefs = keptSections.map((sec, idx) => {
+      const evidence = collectSectionEvidence(prep, sec.sourceRefs, perSlideBudget);
+      return [
+        `### 第 ${idx + 1} 页计划（必须严格对应，不得合并或漏掉）`,
+        `- 标签：${sec.role || `要点 ${idx + 1}`}`,
+        `- 建议版式：${sec.preferLayout || "points"}`,
+        `- 核心标题：${sec.title}`,
+        sec.lead ? `- 核心结论句：${sec.lead}` : "",
+        sec.keyFacts?.length ? `- 必含硬事实：${sec.keyFacts.join("；")}` : "",
+        evidence ? `- 对应原文段落与原始表格：\n${evidence}` : "",
+      ].filter(Boolean).join("\n");
+    }).join("\n\n");
+
+    const sys = `你是爆款知识类小红书与公众号贴图号资深主编，正在执行【两阶段贴图制作的第 2 步：按确认大纲与原文证据高保真成图】。
+
+【严格执行标准】
+1. **1 对 1 忠实执行大纲**：\`pages\` 数组必须严格对应下面给定的 ${keptSections.length} 个计划页（数量一致、顺序一致、每页只讲该页指定的重点，严禁跨页复读）。
+2. **用对应原文段落写出高信息密度人话**：对照每页附带的「对应原文段落与原始表格」，保留具体数字、工具/模块名、真实案例和作者原生犀利表达；**严禁编造原文没有的内容，严禁使用 AI 官腔四字词（如失守/失配/赋能/抓手/生态闭环）**。
+3. **短而狠、3 秒可读完**：
+   - \`heading\`（8–18字）：带结论的短标题；
+   - \`lead\`（16–38字）：1 句话把本页核心观点讲穿；
+   - \`bullets\`：**2–3 条**（确实并列 4 点时最多 4 条），每条 **14–36 字**，优先「关键词：具体说明」格式；
+   - \`table\` 页：若该页建议版式为 \`table\` 或原文段落含 Markdown 表格，严格填写 \`tableData\`（2–4 列、最多 6 行、每格 4–18 字清晰易扫），\`bullets\` 留空数组 \`[]\`。
+4. **零原始符号**：严禁残留 \`#\`、\`##\`、\`**\`、\`>\`、\`[!info]\` 等 Markdown 符号。
+5. **当前风格视角（${angleObj.label}）**：${angleObj.instruction}
+${userFocus ? `6. **用户特别要求**：${userFocus}` : ""}
+
+请严格输出纯 JSON：
+{
+  "coverTitle": "12-24字保留原文主体与钩子的封面主标题，含1个【关键词】",
+  "coverSubtitle": "14-32字说人话的副标题",
+  "coverHighlights": ["14-26字具体看点1", "14-26字具体看点2"],
+  "pages": [
+    {
+      "badge": "2-5字真实板块标签",
+      "heading": "8-18字带结论的本页主标题",
+      "lead": "16-38字一句话讲透本页核心观点",
+      "layout": "points|steps|table|compare|keynote|quote|dark",
+      "bullets": ["2-3条高密度短要点，每条14-36字；table页留空[]"],
+      "tableData": {"headers": ["维度", "核心内容"], "rows": [["项A", "简明说明"]]},
+      "takeaway": "可选：14-32字一句原文金句或关键边界提醒（不与bullets重复）"
+    }
+  ],
+  "outroQuote": "14-32字紧扣全文主线的一句话总结金句",
+  "outroResource": "原文里的论文/代码/工具链接（没有留空）",
+  "xhsCaption": "120-260字真人博主口吻配文，自然分段、克制用 Emoji",
+  "hashtags": ["#标签1", "#标签2", "#标签3", "#标签4", "#标签5"]
+}`;
+
+    const userPrompt = [
+      `文章标题：${docTitle || "未命名"}`,
+      `已确认全文主线：${outline.articleThesis || ""}`,
+      `已确认封面钩子：${outline.coreHook || docTitle}`,
+      outline.outroResource ? `已提取原文资源链接：${outline.outroResource}` : "",
+      `\n已确认逐页大纲与对应原文证据：\n${slideBriefs}`,
+    ].filter(Boolean).join("\n");
+
+    const raw = await this.callLLM(sys, userPrompt, { timeoutMs: 120000, temperature: 0.2 });
+    const parsed = safeParseJson(raw);
+    if (parsed && Array.isArray(parsed.pages) && parsed.pages.length) {
+      const coverBullets = Array.isArray(parsed.coverHighlights)
+        ? parsed.coverHighlights.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 2)
+        : [];
+      const validLayouts = ["points", "steps", "dark", "quote", "compare", "table", "keynote"];
+      const cards = [
+        {
+          id: "card-cover",
+          type: "cover",
+          layout: "cover",
+          badge: outline.articleType || "笔记卡片",
+          heading: cleanCardText(parsed.coverTitle || outline.coreHook || docTitle || "核心拆解"),
+          subtitle: cleanCardText(parsed.coverSubtitle || outline.coverSubtitle || outline.articleThesis || ""),
+          bullets: coverBullets,
+          takeaway: coverBullets.join(" · "),
+        },
+        ...parsed.pages.slice(0, 15).map((p, idx) => {
+          const rawTable = p?.tableData;
+          const hasTable =
+            rawTable &&
+            Array.isArray(rawTable.headers) &&
+            rawTable.headers.length >= 2 &&
+            Array.isArray(rawTable.rows) &&
+            rawTable.rows.length >= 1;
+          const tableData = hasTable
+            ? {
+                headers: rawTable.headers.slice(0, 4).map((h) => cleanCardText(h)),
+                rows: rawTable.rows.slice(0, 6).map((r) => (Array.isArray(r) ? r.slice(0, 4).map((c) => cleanCardText(c)) : [cleanCardText(r)])),
+              }
+            : null;
+          let layout = validLayouts.includes(p.layout) ? p.layout : (keptSections[idx]?.preferLayout || "points");
+          if (layout === "table" && !tableData) layout = "compare";
+          if (tableData && (!Array.isArray(p.bullets) || !p.bullets.length)) layout = "table";
+          const cleanLead = cleanCardText(p.lead || p.subtitle || keptSections[idx]?.lead || "");
+          const cleanHeading = cleanCardText(p.heading || keptSections[idx]?.title || `核心要点 ${idx + 1}`);
+          return {
+            id: `card-${idx + 1}`,
+            type: "content",
+            layout,
+            badge: cleanCardText(p.badge || keptSections[idx]?.role || `PART ${String(idx + 1).padStart(2, "0")}`),
+            heading: cleanHeading,
+            subtitle: cleanLead && cleanLead !== cleanHeading ? cleanLead : "",
+            bullets: Array.isArray(p.bullets) ? p.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 4) : [],
+            tableData,
+            takeaway: cleanCardText(p.takeaway || ""),
+          };
+        }),
+        {
+          id: "card-outro",
+          type: "outro",
+          layout: "outro",
+          badge: "总结与延伸",
+          heading: cleanCardText(parsed.outroQuote || outline.articleThesis || "把关键问题想透，工具才能真正替你省时间。"),
+          subtitle: `关注 ${authorName} · ${authorBio}`,
+          bullets: [],
+          takeaway: cleanCardText(parsed.outroResource || outline.outroResource || "觉得有启发欢迎收藏备用，评论区交流你的实践经验"),
+        },
+      ];
+      const hashtags = Array.isArray(parsed.hashtags) && parsed.hashtags.length ? parsed.hashtags : ["#知识分享", "#思源笔记", "#干货"];
+      const caption = parsed.xhsCaption
+        ? `${parsed.xhsCaption.trim()}\n\n${hashtags.join(" ")}`
+        : `${parsed.coverTitle || docTitle}\n\n${hashtags.join(" ")}`;
+      const slidePlan = keptSections.map((s, idx) => `P${idx + 2} ${cleanCardText(parsed.pages[idx]?.badge || s.role || s.title)}`);
+      return {
+        source: "ai",
+        twoStage: true,
+        angle: angleObj.key,
+        deck: {
+          title: String(parsed.coverTitle || docTitle || "").replace(/[【】]/g, ""),
+          coverSubtitle: cleanCardText(parsed.coverSubtitle || outline.coverSubtitle || ""),
+          thesis: cleanCardText(outline.articleThesis || ""),
+          slidePlan,
+          outline,
+          cards,
+          xhsCaption: caption,
+          hashtags,
+        },
+      };
+    }
+
+    // Resilient fallback: use Stage 1 outline directly instead of discarding all AI work!
+    return {
+      source: "ai",
+      twoStage: true,
+      partialFallback: this._lastError || "第 2 步精写超时，已直接按第 1 步 AI 大纲生成卡片",
+      deck: materializeFromOutline(),
+    };
+  }
+
+  /* 8. Adapt Academic / Teaching SiYuan Note into Xiaohongshu Swipe Cards + Caption + Hashtags
+     Automatically uses Two-Stage Deep Pipeline (Outline -> Evidence-Grounded Slides) for complex/long notes! */
+  async adaptForXiaohongshu(docTitle, rawMarkdown, { angle = "faithful", focusNote = "", outline = null, onProgress = null } = {}) {
     const clean = cleanSiYuanMarkdown(rawMarkdown || "");
     const creator = this.store.state.creator || {};
     const authorName = creator.authorName || "创作者";
@@ -9380,9 +9971,31 @@ class AIEngine {
     const userFocus = String(focusNote || "").trim();
     let fallbackReason = "";
 
+    // Explicit confirmed outline -> run Stage 2 directly!
+    if (outline && Array.isArray(outline.sections) && outline.sections.length) {
+      return this.generateDeckFromOutline(docTitle, rawMarkdown, outline, { angle, focusNote, onProgress });
+    }
+
     if (this.isConfigured() && clean.length >= 20) {
-      const outline = extractMarkdownOutline(clean);
-      const bodyBudget = clean.slice(0, 14000);
+      const prepared = prepareComplexArticleForAI(docTitle, clean);
+
+      // Complex / long / multi-section / table-heavy / code-heavy article -> automatic 2-Stage Deep Pipeline!
+      if (prepared.isComplex) {
+        const stage1 = await this.analyzeArticleForXhs(docTitle, clean, { angle, focusNote, onProgress });
+        if (stage1.ok && stage1.outline?.sections?.length) {
+          return this.generateDeckFromOutline(docTitle, clean, stage1.outline, {
+            angle,
+            focusNote,
+            prepared: stage1.prepared,
+            onProgress,
+          });
+        }
+        fallbackReason = stage1.message || this._lastError || "";
+      }
+
+      onProgress?.("正在提炼文章核心重点并生成贴图卡片...");
+      const outlineText = prepared.outlineSummary || extractMarkdownOutline(clean);
+      const bodyBudget = prepared.digestText || clean.slice(0, 12000);
       const sys = `你是爆款知识类小红书与公众号贴图号资深主理人（对标 404NotBoring 等高信息密度极简图文风格），擅长把长笔记提炼成「3 秒看懂重点、一页讲透一件事、完全说人话」的 3:4 滑动贴图。
 
 【铁律（必须严格遵守，否则判定失败）】
@@ -9432,7 +10045,7 @@ ${userFocus ? `7. **用户特别指定的重点方向（最高优先级，务必
 
       const userPrompt = [
         `文章标题：${docTitle || "未命名"}`,
-        outline ? `\n${outline}` : "",
+        outlineText ? `\n全文目录结构：\n${outlineText}` : "",
         userFocus ? `\n用户重点要求：${userFocus}` : "",
         `\n文章完整正文：\n${bodyBudget}`,
       ].filter(Boolean).join("\n");
@@ -20276,6 +20889,10 @@ class CreatorStudioComponent {
     this.aiFocusNote = "";
     this.aiThesis = "";
     this.aiSlidePlan = [];
+    this.aiOutline = null;
+    this.aiPreparedStats = null;
+    this.outlinePanelOpen = false;
+    this.aiProgressMsg = "";
     this.exporting = false;
     this.pushingStatus = "";
     this.brandDrawerOpen = false;
@@ -20353,6 +20970,9 @@ class CreatorStudioComponent {
     this.coverSubtitle = deck.coverSubtitle || this.coverSubtitle;
     this.aiThesis = "";
     this.aiSlidePlan = [];
+    this.aiOutline = null;
+    this.aiPreparedStats = null;
+    this.outlinePanelOpen = false;
     if (this.activeCardIdx >= this.cards.length) this.activeCardIdx = 0;
   }
 
@@ -20371,15 +20991,55 @@ class CreatorStudioComponent {
     bridge.notify(`已载入思源笔记「${this.docTitle}」，自动生成 ${this.cards.length} 张贴图卡片`);
   }
 
-  async runAiAdapt() {
+  async runAiOutlineAnalyze() {
     if (this.aiLoading) return;
     const { ai, bridge } = this.ctx;
     this.aiLoading = true;
+    this.aiProgressMsg = "① 正在深度通读全文、拆解章节骨架与核心论点...";
+    this.paintPreviewPane();
+    try {
+      const res = await ai.analyzeArticleForXhs(this.docTitle, this.markdown, {
+        angle: this.aiAngle,
+        focusNote: this.aiFocusNote,
+        onProgress: (msg) => {
+          this.aiProgressMsg = msg;
+          this.paintPreviewPane();
+        },
+      });
+      if (res?.ok && res.outline?.sections?.length) {
+        this.aiOutline = res.outline;
+        this.aiPreparedStats = res.prepared || null;
+        this.aiThesis = res.outline.articleThesis || "";
+        this.aiSlidePlan = res.outline.sections.map((s, i) => `P${i + 2} ${s.role || s.title}`);
+        this.outlinePanelOpen = true;
+        bridge.notify(`📋 已析出 ${res.outline.sections.length} 页重点大纲，可勾选或微调后生成贴图 ✓`);
+      } else {
+        bridge.notify(`大纲解析失败（${res?.message || "请检查 AI 连接"}）`, true);
+      }
+    } finally {
+      this.aiLoading = false;
+      this.aiProgressMsg = "";
+      if (this._host) this.render(this._host, { recentDocs: this._allDocs });
+    }
+  }
+
+  async runAiAdapt({ useOutline = false } = {}) {
+    if (this.aiLoading) return;
+    const { ai, bridge } = this.ctx;
+    this.aiLoading = true;
+    this.aiProgressMsg = useOutline
+      ? "正在按已确认的重点大纲对照原文证据精写卡片..."
+      : "正在解析文章结构与核心重点...";
     if (this._host) this.render(this._host, { recentDocs: this._allDocs });
     try {
       const res = await ai.adaptForXiaohongshu(this.docTitle, this.markdown, {
         angle: this.aiAngle,
         focusNote: this.aiFocusNote,
+        outline: useOutline ? this.aiOutline : null,
+        onProgress: (msg) => {
+          this.aiProgressMsg = msg;
+          this.paintPreviewPane();
+        },
       });
       if (res?.deck?.cards?.length) {
         this.cards = res.deck.cards;
@@ -20387,18 +21047,28 @@ class CreatorStudioComponent {
         this.coverSubtitle = res.deck.coverSubtitle || this.coverSubtitle;
         this.aiThesis = res.source === "ai" ? (res.deck.thesis || "") : "";
         this.aiSlidePlan = res.source === "ai" && Array.isArray(res.deck.slidePlan) ? res.deck.slidePlan : [];
+        if (res.deck.outline) this.aiOutline = res.deck.outline;
+        this.outlinePanelOpen = false;
         this.activeCardIdx = 0;
         const angleLbl = XHS_REWRITE_ANGLES.find((a) => a.key === this.aiAngle)?.label || "忠实提炼";
         if (res.source === "ai") {
-          bridge.notify(`✨ AI 已按「${angleLbl}」生成 ${this.cards.length} 张干货贴图与配文 ✓`);
+          const modeHint = res.twoStage ? "两阶段深度提炼" : angleLbl;
+          bridge.notify(
+            res.partialFallback
+              ? `✨ ${res.partialFallback}（共 ${this.cards.length} 张）`
+              : `✨ AI 已通过「${modeHint}」生成 ${this.cards.length} 张干货贴图与配文 ✓`
+          );
         } else if (res.fallbackReason) {
           bridge.notify(`AI 改写失败（${res.fallbackReason}），已先用本地规则拆解`, true);
         } else {
           bridge.notify(`⚡ 本地拆解生成 ${this.cards.length} 张贴图（配置 AI Key 后支持深度提炼）`);
         }
+      } else if (res?.fallbackReason) {
+        bridge.notify(res.fallbackReason, true);
       }
     } finally {
       this.aiLoading = false;
+      this.aiProgressMsg = "";
       if (this._host) this.render(this._host, { recentDocs: this._allDocs });
     }
   }
@@ -21188,6 +21858,14 @@ class CreatorStudioComponent {
             onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) this.runAiAdapt(); },
           }),
           el("button", {
+            className: "ch-mini-text-btn ch-cr-focus-go",
+            type: "button",
+            disabled: this.aiLoading,
+            title: "复杂/长文推荐：先让 AI 通读全文析出重点大纲，勾选并微调每页重点后再成图",
+            text: this.aiLoading ? "解析中..." : "📋 先析大纲",
+            onClick: () => this.runAiOutlineAnalyze(),
+          }),
+          el("button", {
             className: "ch-mini-text-btn is-accent ch-cr-focus-go",
             type: "button",
             disabled: this.aiLoading,
@@ -21197,16 +21875,182 @@ class CreatorStudioComponent {
         ])
       );
 
+      // Live Two-Stage Progress Banner (shows exact stage on complex/long notes!)
+      if (this.aiLoading && this.aiProgressMsg) {
+        this.previewPaneEl.appendChild(
+          el("div", { className: "ch-cr-ai-progress", text: this.aiProgressMsg })
+        );
+      }
+
+      // Interactive Outline Workbench (expandable for complex/long notes!)
+      if (this.aiOutline && this.outlinePanelOpen) {
+        const out = this.aiOutline;
+        const secs = out.sections || [];
+        const keptCount = secs.filter((s) => s.keep !== false).length;
+        const statsParts = [];
+        if (this.aiPreparedStats?.rawChars) statsParts.push(`原文 ${this.aiPreparedStats.rawChars} 字`);
+        if (this.aiPreparedStats?.sectionCount) statsParts.push(`${this.aiPreparedStats.sectionCount} 章节`);
+        if (this.aiPreparedStats?.tableCount) statsParts.push(`${this.aiPreparedStats.tableCount} 表格`);
+        if (this.aiPreparedStats?.compactedCodeBlocks) statsParts.push(`压缩 ${this.aiPreparedStats.compactedCodeBlocks} 段代码`);
+
+        this.previewPaneEl.appendChild(
+          el("div", { className: "ch-cr-outline-panel" }, [
+            el("div", { className: "ch-cr-outline-head" }, [
+              el("div", { className: "ch-cr-outline-title-row" }, [
+                el("span", { className: "ch-cr-thesis-tag", text: `重点大纲 · ${out.articleType || "深度拆解"}` }),
+                statsParts.length ? el("span", { className: "ch-cr-outline-stats", text: statsParts.join(" · ") }) : null,
+              ]),
+              el("button", {
+                className: "ch-mini-text-btn",
+                type: "button",
+                text: "收起大纲",
+                onClick: () => {
+                  this.outlinePanelOpen = false;
+                  this.paintPreviewPane();
+                },
+              }),
+            ]),
+            el("input", {
+              className: "ch-input",
+              type: "text",
+              placeholder: "全文一句话核心主线（决定全套卡片的叙事焦点）",
+              value: out.articleThesis || "",
+              onInput: (e) => {
+                out.articleThesis = e.target.value;
+                this.aiThesis = e.target.value;
+              },
+            }),
+            el("div", { className: "ch-cr-outline-list" }, secs.map((sec, sIdx) =>
+              el("div", { className: `ch-cr-outline-row ${sec.keep === false ? "is-skipped" : ""}` }, [
+                el("input", {
+                  className: "ch-cr-outline-chk",
+                  type: "checkbox",
+                  checked: sec.keep !== false,
+                  title: "勾选则生成此页，取消勾选则跳过",
+                  onChange: (e) => {
+                    sec.keep = e.target.checked;
+                    this.paintPreviewPane();
+                  },
+                }),
+                el("div", { className: "ch-cr-outline-fields" }, [
+                  el("div", { className: "ch-cr-outline-top" }, [
+                    el("input", {
+                      className: "ch-input ch-cr-outline-role",
+                      type: "text",
+                      placeholder: "标签",
+                      value: sec.role || "",
+                      onInput: (e) => { sec.role = e.target.value; },
+                    }),
+                    el("input", {
+                      className: "ch-input",
+                      type: "text",
+                      placeholder: "这一页的核心结论标题",
+                      value: sec.title || "",
+                      onInput: (e) => { sec.title = e.target.value; },
+                    }),
+                    el("select", {
+                      className: "ch-input ch-cr-outline-layout",
+                      onChange: (e) => { sec.preferLayout = e.target.value; },
+                    }, XHS_LAYOUT_OPTIONS.map((opt) =>
+                      el("option", { value: opt.key, text: opt.label, selected: (sec.preferLayout || "points") === opt.key })
+                    )),
+                  ]),
+                  el("input", {
+                    className: "ch-input ch-cr-outline-facts",
+                    type: "text",
+                    placeholder: "本页必须保留的原文硬事实/数字/原话（用「；」分隔）",
+                    value: (sec.keyFacts || []).join("；"),
+                    onInput: (e) => {
+                      sec.keyFacts = e.target.value.split(/[；;]/).map((x) => x.trim()).filter(Boolean);
+                    },
+                  }),
+                ]),
+                el("div", { className: "ch-cr-outline-row-acts" }, [
+                  sIdx > 0
+                    ? el("button", {
+                        className: "ch-mini-text-btn",
+                        type: "button",
+                        text: "↑",
+                        title: "上移",
+                        onClick: () => {
+                          [secs[sIdx - 1], secs[sIdx]] = [secs[sIdx], secs[sIdx - 1]];
+                          this.paintPreviewPane();
+                        },
+                      })
+                    : null,
+                  sIdx < secs.length - 1
+                    ? el("button", {
+                        className: "ch-mini-text-btn",
+                        type: "button",
+                        text: "↓",
+                        title: "下移",
+                        onClick: () => {
+                          [secs[sIdx + 1], secs[sIdx]] = [secs[sIdx], secs[sIdx + 1]];
+                          this.paintPreviewPane();
+                        },
+                      })
+                    : null,
+                ]),
+              ])
+            )),
+            out.dropNoise?.length
+              ? el("div", {
+                  className: "ch-cr-outline-noise",
+                  text: `已自动过滤噪音：${out.dropNoise.join(" · ")}`,
+                })
+              : null,
+            el("div", { className: "ch-cr-outline-foot" }, [
+              el("button", {
+                className: "ch-mini-text-btn",
+                type: "button",
+                text: "+ 增加一页重点",
+                onClick: () => {
+                  secs.push({
+                    id: `sec-${Date.now()}`,
+                    keep: true,
+                    role: "补充重点",
+                    title: "补充本页核心结论",
+                    lead: "",
+                    keyFacts: [],
+                    preferLayout: "points",
+                    sourceRefs: [],
+                  });
+                  this.paintPreviewPane();
+                },
+              }),
+              el("button", {
+                className: "ch-btn is-primary is-sm",
+                type: "button",
+                disabled: this.aiLoading || keptCount === 0,
+                text: this.aiLoading ? "正在按大纲成图..." : `✨ 按确认大纲生成贴图（已选 ${keptCount} 页）`,
+                onClick: () => this.runAiAdapt({ useOutline: true }),
+              }),
+            ]),
+          ])
+        );
+      }
+
       // AI-extracted Thesis & Non-Overlapping Slide Map strip (instant transparency on what focus AI picked!)
-      if (this.aiThesis) {
+      if (this.aiThesis && !this.outlinePanelOpen) {
         this.previewPaneEl.appendChild(
           el("div", { className: "ch-cr-thesis-strip" }, [
             el("div", { className: "ch-cr-thesis-main" }, [
               el("span", { className: "ch-cr-thesis-tag", text: "AI 抓取主线" }),
               el("span", { className: "ch-cr-thesis-text", text: this.aiThesis }),
+              this.aiOutline
+                ? el("button", {
+                    className: "ch-mini-text-btn",
+                    type: "button",
+                    text: `调整大纲 (${(this.aiOutline.sections || []).length}页)`,
+                    onClick: () => {
+                      this.outlinePanelOpen = true;
+                      this.paintPreviewPane();
+                    },
+                  })
+                : null,
             ]),
             this.aiSlidePlan?.length
-              ? el("div", { className: "ch-cr-thesis-plan" }, this.aiSlidePlan.slice(0, 8).map((step, sIdx) =>
+              ? el("div", { className: "ch-cr-thesis-plan" }, this.aiSlidePlan.slice(0, 10).map((step, sIdx) =>
                   el("button", {
                     className: `ch-cr-plan-chip ${this.activeCardIdx === sIdx + 1 ? "is-active" : ""}`,
                     type: "button",
@@ -27704,6 +28548,7 @@ if (typeof module !== "undefined" && module.exports && typeof require === "funct
       AIEngine,
       AI_PROVIDER_PRESETS,
       detectApiKeyProviderHint,
+      prepareComplexArticleForAI,
       XHS_REWRITE_ANGLES,
       buildDeepReadSiYuanMarkdown,
       ZoteroBridge,

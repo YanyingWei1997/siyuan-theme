@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.8
+
+- **Complex & Long-Article Two-Stage AI Engine (`复杂长文深度解析引擎`)**:
+  - **Smart Full-Span Preprocessor (`prepareComplexArticleForAI`)**: Compacts verbose code blocks (>6 lines), strips raw image paths/base64/HTML/callout clutter, slices the entire document into `S1..Sn` sections (including auto-chunking headingless long essays), and allocates proportional budget across ALL sections — never blindly truncating the second half or conclusions of long notes.
+  - **Automatic Two-Stage Pipeline (`拆纲 → 按原文证据精写`)**: Complex notes (`>=2,200` chars, `>=4` sections, or containing tables/code) automatically run Stage 1 (`analyzeArticleForXhs`: full-document diagnosis, noise filtering, per-slide `sourceRefs` & concrete `keyFacts`) followed by Stage 2 (`generateDeckFromOutline`: evidence-grounded card writing with resilient outline fallback) with live progress feedback.
+  - **Interactive `📋 先析大纲` Outline Workbench**: Users can analyze any complex article into an editable outline first — check/uncheck chapters, edit the main thesis, edit key facts, pick per-slide layouts, reorder slides (`↑`/`↓`), or add custom focus slides before generating cards — and also reopen `调整大纲` after 1-click generation.
+
 ## 2.6.7
 
 - **Major Creator Studio AI & Card Rendering Upgrade (`贴图重点清晰化 + 零裁切排版`)**:

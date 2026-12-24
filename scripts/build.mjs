@@ -103,6 +103,7 @@ if (typeof module !== "undefined" && module.exports && typeof require === "funct
       AIEngine,
       AI_PROVIDER_PRESETS,
       detectApiKeyProviderHint,
+      prepareComplexArticleForAI,
       XHS_REWRITE_ANGLES,
       buildDeepReadSiYuanMarkdown,
       ZoteroBridge,

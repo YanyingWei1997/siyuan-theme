@@ -1206,3 +1206,125 @@ test("AI adaptForXiaohongshu preserves thesis, slidePlan, per-page lead, keynote
   assert.equal(res.deck.cards[2].layout, "table");
   assert.equal(res.deck.cards[3].takeaway, "代码：https://github.com/example/texagent");
 });
+
+test("prepareComplexArticleForAI compacts long code/images, covers tail of 20k+ char docs, and Two-Stage pipeline honors checked outline sections", async () => {
+  const longCode = Array.from({ length: 30 }, (_, i) => `const step_${i} = computeMatrix(${i});`).join("\n");
+  const filler = "这是一段用于模拟复杂深度长文分析的详细背景论述与案例推演细节，包含多维变量交互与稳健性讨论。".repeat(35);
+  const complexDoc = [
+    "# 复杂超长技术与实证综合深度指南",
+    "",
+    "> [!info] 核心导读：本文覆盖从数据采集、代码实现到实证稳健性与避坑的全流程。",
+    "",
+    "## 一、背景与数据陷阱",
+    filler,
+    "![架构示意图](assets/arch-20261224.png)",
+    "```python\n" + longCode + "\n```",
+    "",
+    "## 二、三种模型方案实测对比",
+    "| 模型方案 | 准确率 | 推理耗时 | 适用场景 |",
+    "| --- | --- | --- | --- |",
+    "| 基准模型 A | 78.2% | 0.4s | 离线批处理 |",
+    "| 改进模型 B | 91.5% | 1.1s | 科研高精度分析 |",
+    filler,
+    "",
+    "## 三、复杂场景实操避坑",
+    filler,
+    "",
+    "## 四、最终结论与落地边界",
+    "最重要的尾段结论：在样本量不足 500 时，严禁盲目堆叠高维固定效应，应优先做分组稳健性验证。",
+  ].join("\n");
+
+  const prep = runtime.prepareComplexArticleForAI("复杂超长技术与实证综合深度指南", complexDoc, { maxDigestChars: 4200 });
+  assert.equal(prep.isComplex, true);
+  assert.equal(prep.compactedCodeBlocks, 1);
+  assert.equal(prep.strippedImages, 1);
+  assert.equal(prep.tableCount, 1);
+  assert.ok(prep.sectionCount >= 4);
+  // Tail conclusion MUST survive proportional compression (NEVER chopped off!)
+  assert.ok(prep.digestText.includes("样本量不足 500"), "Ending conclusion must remain inside proportional digest");
+  assert.ok(prep.digestText.includes("基准模型 A"), "Markdown table must remain inside proportional digest");
+  assert.ok(!prep.digestText.includes("step_25"), "Verbose 30-line code block should be compacted");
+
+  // Also test headingless long flat essay chunking!
+  const flatEssay = Array.from({ length: 12 }, (_, i) => `第${i + 1}段论述：${"这里是一段没有小标题的长篇随笔讨论与案例拆解。".repeat(8)}`).join("\n\n");
+  const flatPrep = runtime.prepareComplexArticleForAI("无标题长文", flatEssay, { maxDigestChars: 2500 });
+  assert.ok(flatPrep.sectionCount >= 3, "Headingless long text should auto-split into multiple sections");
+  assert.ok(flatPrep.digestText.includes("第12段论述"), "Tail of headingless essay must be preserved");
+
+  // Two-stage automatic invocation & outline selective keep check
+  const mem = {};
+  let callCount = 0;
+  const twoStageBridge = {
+    isSiYuan: true,
+    loadStorage: async (k) => mem[k] || null,
+    saveStorage: async (k, v) => { mem[k] = structuredClone(v); return true; },
+    post: async () => {
+      callCount++;
+      if (callCount === 1) {
+        return {
+          code: 0,
+          data: {
+            status: 200,
+            body: JSON.stringify({
+              choices: [{
+                message: {
+                  content: JSON.stringify({
+                    articleType: "深度实测",
+                    articleThesis: "样本量不足 500 时别硬堆固定效应，优先选改进模型 B 搭配稳健性验证。",
+                    coreHook: "复杂实证避坑：【改进模型 B】实测提升 13%",
+                    coverSubtitle: "从数据陷阱、模型对比到落地边界一图看懂",
+                    sections: [
+                      { role: "模型对比", title: "改进模型 B 准确率达 91.5%", lead: "精度提升 13.3 个百分点", keyFacts: ["基准 A 78.2%", "改进 B 91.5%"], preferLayout: "table", sourceRefs: ["S2"] },
+                      { role: "落地边界", title: "样本不足 500 别盲目堆固定效应", lead: "尾段关键边界提醒", keyFacts: ["优先做分组稳健性验证"], preferLayout: "keynote", sourceRefs: ["S4"] },
+                    ],
+                    dropNoise: ["30行冗余矩阵计算代码"],
+                    outroResource: "",
+                  }),
+                },
+              }],
+            }),
+          },
+        };
+      }
+      return {
+        code: 0,
+        data: {
+          status: 200,
+          body: JSON.stringify({
+            choices: [{
+              message: {
+                content: JSON.stringify({
+                  coverTitle: "复杂实证避坑：【改进模型 B】实测提升 13%",
+                  coverSubtitle: "从模型对比到样本边界一次讲透",
+                  coverHighlights: ["改进模型 B 准确率 91.5%", "样本不足 500 的实操红线"],
+                  pages: [
+                    { badge: "模型对比", heading: "改进模型 B 准确率达 91.5%", lead: "相比基准 A 提升 13.3 个百分点", layout: "table", bullets: [], tableData: { headers: ["模型", "准确率", "场景"], rows: [["基准 A", "78.2%", "批处理"], ["改进 B", "91.5%", "科研分析"]] }, takeaway: "" },
+                    { badge: "落地边界", heading: "样本不足 500 别堆固定效应", lead: "先做分组稳健性检验更可靠", layout: "keynote", bullets: ["样本红线：不足 500 时避免高维固定效应过拟合"], takeaway: "" },
+                  ],
+                  outroQuote: "方法越复杂，越要守住样本边界。",
+                  outroResource: "",
+                  xhsCaption: "复杂实证避坑总结。",
+                  hashtags: ["#实证研究", "#科研干货"],
+                }),
+              },
+            }],
+          }),
+        },
+      };
+    },
+  };
+  const store = new runtime.WorkbenchStore(twoStageBridge);
+  await store.init();
+  store.switchAiProvider("minimax", "https://api.minimaxi.com/v1");
+  store.updateAiConfig({ apiKey: "sk-cp-dummy-key-12345678", model: "MiniMax-M4" });
+  const ai = new runtime.AIEngine(twoStageBridge, store);
+  const progressLog = [];
+  const res = await ai.adaptForXiaohongshu("复杂超长技术与实证综合深度指南", complexDoc, {
+    onProgress: (m) => progressLog.push(m),
+  });
+  assert.equal(callCount, 2, "Complex document should automatically invoke Two-Stage AI pipeline");
+  assert.equal(res.twoStage, true);
+  assert.ok(progressLog.length >= 2);
+  assert.equal(res.deck.cards.length, 4);
+  assert.ok(res.deck.outline && res.deck.outline.sections.length === 2);
+});
