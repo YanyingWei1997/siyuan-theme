@@ -1140,3 +1140,69 @@ test("AI Engine omits broken payloadEncoding:'text' in SiYuan forwardProxy, isol
   assert.equal(shared.settings.ai.apiKey, "");
   assert.deepEqual(shared.settings.ai.providerConfigs, {});
 });
+
+test("AI adaptForXiaohongshu preserves thesis, slidePlan, per-page lead, keynote/table layouts & handles trailing-comma JSON", async () => {
+  const mem = {};
+  const fakeBridge = {
+    isSiYuan: true,
+    loadStorage: async (k) => mem[k] || null,
+    saveStorage: async (k, v) => { mem[k] = structuredClone(v); return true; },
+    post: async () => ({
+      code: 0,
+      data: {
+        status: 200,
+        body: JSON.stringify({
+          choices: [{
+            message: {
+              role: "assistant",
+              content: `{
+                "articleThesis": "这篇讲清了如何把投稿前的编译与匿名体检自动化。",
+                "slidePlan": ["P2 痛点直击", "P3 六大模块对比"],
+                "coverTitle": "赶投稿必装：【北大开源】LaTeX 终审工具",
+                "coverSubtitle": "编译、改数、换模板、匿名体检一步到位",
+                "coverHighlights": ["六个专职模块分工不串线", "改完必编译必看渲染图"],
+                "pages": [
+                  {
+                    "badge": "痛点直击",
+                    "heading": "最怕的不是改得慢，是改完没验证",
+                    "lead": "直接丢给通用大模型润色，容易留下编译报错和匿名泄密雷。",
+                    "layout": "keynote",
+                    "bullets": ["编译报错：漏花括号到截稿前才炸", "匿名泄密：PDF 元数据留了单位名"],
+                    "takeaway": "没有编译日志与看图核验就不算完工",
+                  },
+                  {
+                    "badge": "模块对比",
+                    "heading": "六个专职 Skill 各管一摊",
+                    "lead": "按投稿收尾流程拆解，读写权限严格隔离。",
+                    "layout": "table",
+                    "bullets": [],
+                    "tableData": {"headers": ["模块", "职责"], "rows": [["build-repair", "跑编译修报错"], ["submission-review", "只读终审体检"]]},
+                    "takeaway": "",
+                  },
+                ],
+                "outroQuote": "收尾验证自动化，精力留给真正的研究。",
+                "outroResource": "代码：https://github.com/example/texagent",
+                "xhsCaption": "赶投稿时最耗神的不是写正文，而是最后一公里排版与匿名检查。",
+                "hashtags": ["#论文写作", "#LaTeX"],
+              }`,
+            },
+          }],
+        }),
+      },
+    }),
+  };
+  const store = new runtime.WorkbenchStore(fakeBridge);
+  await store.init();
+  store.switchAiProvider("minimax", "https://api.minimaxi.com/v1");
+  store.updateAiConfig({ apiKey: "sk-cp-dummy-key-12345678", model: "MiniMax-M4" });
+  const ai = new runtime.AIEngine(fakeBridge, store);
+  const res = await ai.adaptForXiaohongshu("测试文章", "这是一篇足够长的测试正文内容，包含核心痛点、模块对比和实操步骤说明。");
+  assert.equal(res.source, "ai");
+  assert.equal(res.deck.thesis, "这篇讲清了如何把投稿前的编译与匿名体检自动化。");
+  assert.deepEqual(res.deck.slidePlan, ["P2 痛点直击", "P3 六大模块对比"]);
+  assert.equal(res.deck.cards.length, 4);
+  assert.equal(res.deck.cards[1].layout, "keynote");
+  assert.equal(res.deck.cards[1].subtitle, "直接丢给通用大模型润色，容易留下编译报错和匿名泄密雷。");
+  assert.equal(res.deck.cards[2].layout, "table");
+  assert.equal(res.deck.cards[3].takeaway, "代码：https://github.com/example/texagent");
+});

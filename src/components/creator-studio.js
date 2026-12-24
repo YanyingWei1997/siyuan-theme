@@ -185,6 +185,8 @@ export class CreatorStudioComponent {
     this.cardAiLoading = false;
     this.aiAngle = "faithful";
     this.aiFocusNote = "";
+    this.aiThesis = "";
+    this.aiSlidePlan = [];
     this.exporting = false;
     this.pushingStatus = "";
     this.brandDrawerOpen = false;
@@ -260,6 +262,8 @@ export class CreatorStudioComponent {
     this.cards = deck.cards;
     this.xhsCaption = deck.xhsCaption;
     this.coverSubtitle = deck.coverSubtitle || this.coverSubtitle;
+    this.aiThesis = "";
+    this.aiSlidePlan = [];
     if (this.activeCardIdx >= this.cards.length) this.activeCardIdx = 0;
   }
 
@@ -292,8 +296,10 @@ export class CreatorStudioComponent {
         this.cards = res.deck.cards;
         this.xhsCaption = res.deck.xhsCaption || this.xhsCaption;
         this.coverSubtitle = res.deck.coverSubtitle || this.coverSubtitle;
+        this.aiThesis = res.source === "ai" ? (res.deck.thesis || "") : "";
+        this.aiSlidePlan = res.source === "ai" && Array.isArray(res.deck.slidePlan) ? res.deck.slidePlan : [];
         this.activeCardIdx = 0;
-        const angleLbl = XHS_REWRITE_ANGLES.find((a) => a.key === this.aiAngle)?.label || "忠实原文";
+        const angleLbl = XHS_REWRITE_ANGLES.find((a) => a.key === this.aiAngle)?.label || "忠实提炼";
         if (res.source === "ai") {
           bridge.notify(`✨ AI 已按「${angleLbl}」生成 ${this.cards.length} 张干货贴图与配文 ✓`);
         } else if (res.fallbackReason) {
@@ -1087,7 +1093,7 @@ export class CreatorStudioComponent {
           el("input", {
             className: "ch-input ch-cr-focus-inp",
             type: "text",
-            placeholder: "可选：指定 AI 抓什么重点（如「重点讲 6 个模块分工与避坑，忽略开头寒暄」）回车改写",
+            placeholder: "可选：告诉 AI 这篇重点讲什么（如「重点讲清核心原理和 3 个避坑点，保留原文案例」）回车改写",
             value: this.aiFocusNote,
             onInput: (e) => { this.aiFocusNote = e.target.value; },
             onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) this.runAiAdapt(); },
@@ -1101,6 +1107,33 @@ export class CreatorStudioComponent {
           }),
         ])
       );
+
+      // AI-extracted Thesis & Non-Overlapping Slide Map strip (instant transparency on what focus AI picked!)
+      if (this.aiThesis) {
+        this.previewPaneEl.appendChild(
+          el("div", { className: "ch-cr-thesis-strip" }, [
+            el("div", { className: "ch-cr-thesis-main" }, [
+              el("span", { className: "ch-cr-thesis-tag", text: "AI 抓取主线" }),
+              el("span", { className: "ch-cr-thesis-text", text: this.aiThesis }),
+            ]),
+            this.aiSlidePlan?.length
+              ? el("div", { className: "ch-cr-thesis-plan" }, this.aiSlidePlan.slice(0, 8).map((step, sIdx) =>
+                  el("button", {
+                    className: `ch-cr-plan-chip ${this.activeCardIdx === sIdx + 1 ? "is-active" : ""}`,
+                    type: "button",
+                    text: step,
+                    onClick: () => {
+                      if (sIdx + 1 < this.cards.length) {
+                        this.activeCardIdx = sIdx + 1;
+                        this.paintPreviewPane();
+                      }
+                    },
+                  })
+                ))
+              : null,
+          ])
+        );
+      }
 
       // Inline Active Card Quick Tweaker
       if (curCard) {
@@ -1174,7 +1207,7 @@ export class CreatorStudioComponent {
             el("input", {
               className: "ch-input",
               type: "text",
-              placeholder: curCard.type === "cover" ? "封面主标题（【关键词】自动靛蓝高亮）" : "本页标题",
+              placeholder: curCard.type === "cover" ? "封面主标题（【关键词】自动高亮）" : "本页主标题（带核心结论）",
               value: curCard.heading || "",
               onInput: (e) => {
                 curCard.heading = e.target.value;
@@ -1184,7 +1217,7 @@ export class CreatorStudioComponent {
             el("input", {
               className: "ch-input",
               type: "text",
-              placeholder: curCard.type === "cover" ? "封面副标题" : "底部 Note 一句话提醒（可选）",
+              placeholder: curCard.type === "cover" ? "封面副标题" : "底部一句话提醒 / 金句（可选）",
               value: curCard.type === "cover" ? (curCard.subtitle || "") : (curCard.takeaway || ""),
               onInput: (e) => {
                 if (curCard.type === "cover") curCard.subtitle = e.target.value;
@@ -1193,6 +1226,18 @@ export class CreatorStudioComponent {
               },
             }),
           ]),
+          isContent
+            ? el("input", {
+                className: "ch-input ch-cr-lead-inp",
+                type: "text",
+                placeholder: "本页核心结论句（1 句话点透这页重点，紧跟标题下方显示，可选）",
+                value: curCard.subtitle || "",
+                onInput: (e) => {
+                  curCard.subtitle = e.target.value;
+                  this.repaintSingleCanvas(this.activeCardIdx);
+                },
+              })
+            : null,
           isContent && curCard.layout === "table"
             ? el("textarea", {
                 className: "ch-textarea ch-cr-ce-bullets ch-cr-table-edit",

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.7
+
+- **Major Creator Studio AI & Card Rendering Upgrade (`贴图重点清晰化 + 零裁切排版`)**:
+  - **Two-Stage Structured AI Extraction**: AI now plans `articleThesis` (one-sentence core thesis) and non-overlapping `slidePlan` before writing slides, preserves real article hooks/entities/numbers/human voice, bans stiff AI clichés, adds a per-page one-sentence `lead` conclusion, keeps concise 2–3 bullet density per card, and extends timeout to `120s` for reasoning models with trailing-comma JSON recovery.
+  - **Live AI Thesis & Slide Map Strip**: Shows the extracted main thesis and clickable slide-plan chips right above the card gallery, plus an inline `本页核心结论句 (lead)` field for 1-second tweaking.
+  - **Zero-Clip Auto-Fit Canvas Renderer**: Automatically scales font/spacing across `points`, `steps`, `compare`, `dark`, `keynote`, and `table` cards so bullets and table rows are never silently dropped off the bottom; removes the forced `"检查："` prefix on `404-editorial` takeaways; renders `【关键词】` cover badge highlights and real `outro` resource links cleanly.
+
 ## 2.6.6
 
 - **Critical Fix for SiYuan AI Requests (`POST /api/network/forwardProxy`)**: Removed `payloadEncoding: "text"` from `callLLM` and `fetchAvailableModels`. SiYuan kernel's `network.go` `case "text":` omits `fallthrough`, which silently dropped the HTTP POST body on every `chat/completions` call while `GET /models` succeeded. Omitting `payloadEncoding` sends JSON payloads intact across all SiYuan versions (DeepSeek, MiniMax, Zhipu, Kimi, OpenAI, Ollama).

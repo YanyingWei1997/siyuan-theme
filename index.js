@@ -5720,8 +5720,8 @@ function wrapMixedText(ctx, text, maxWidth, maxLines = 10) {
   const lines = [];
   let line = "";
 
-  // Tokenize keeping English words intact while splitting CJK chars individually
-  const tokens = clean.match(/[A-Za-z0-9._%+-]+|\s+|./gu) || [];
+  // Tokenize keeping English words intact (allowing clean breaks after hyphens/slashes) while splitting CJK individually
+  const tokens = clean.match(/[A-Za-z0-9._%+]+[-/]?|\s+|./gu) || [];
   for (const tok of tokens) {
     if (!line && /^\s+$/.test(tok)) continue;
     const test = line + tok;
@@ -5900,181 +5900,258 @@ function renderEditorialMinimalCard(ctx, card, { theme, pageIndex, totalPages, a
 
   /* --- COVER (P1) --- */
   if (card.type === "cover") {
-    const cleanTitle = plainTitleFromBracketed(card.heading || "一篇值得收藏的方法论笔记");
-    ctx.font = `700 72px ${fontSans}`;
+    const rawHeading = String(card.heading || "一篇值得收藏的方法论笔记").trim();
+    const mHi = rawHeading.match(/【([^】]+)】/);
+    const hiWord = mHi ? mHi[1].trim() : "";
+    const restTitle = mHi ? rawHeading.replace(/【[^】]+】\s*([：:])?/, "").trim() : plainTitleFromBracketed(rawHeading);
+    const cleanTitle = plainTitleFromBracketed(rawHeading);
+
+    let curY = 264;
+    if (hiWord) {
+      ctx.font = `700 32px ${fontSans}`;
+      const pillW = Math.min(W - padX * 2, ctx.measureText(hiWord).width + 44);
+      roundRectPath(ctx, padX, curY - 40, pillW, 56, 14);
+      ctx.fillStyle = creamFill;
+      ctx.fill();
+      ctx.strokeStyle = bronze;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = bronze;
+      ctx.fillText(hiWord, padX + 22, curY - 2);
+      curY += 86;
+    }
+
+    const displayTitle = restTitle || cleanTitle;
+    let titleFs = displayTitle.length > 22 ? 62 : 70;
+    ctx.font = `700 ${titleFs}px ${fontSans}`;
+    let tLines = wrapMixedText(ctx, displayTitle, W - padX * 2, 4);
+    if (tLines.length >= 4 && titleFs > 56) {
+      titleFs = 56;
+      ctx.font = `700 ${titleFs}px ${fontSans}`;
+      tLines = wrapMixedText(ctx, displayTitle, W - padX * 2, 4);
+    }
+    const titleLH = Math.round(titleFs * 1.36);
     ctx.fillStyle = navy;
-    const tLines = wrapMixedText(ctx, cleanTitle, W - padX * 2, 4);
-    let curY = 290;
     tLines.forEach((tl) => {
       ctx.fillText(tl, padX, curY);
-      curY += 98;
+      curY += titleLH;
     });
 
     // Signature short warm bronze bar directly beneath cover headline
     ctx.fillStyle = bronze;
-    roundRectPath(ctx, padX, curY - 46, 134, 6, 3);
+    roundRectPath(ctx, padX, curY - Math.round(titleLH * 0.48), 134, 6, 3);
     ctx.fill();
-    curY += 26;
+    curY += 18;
 
     // Calm lead summary paragraph
     if (card.subtitle) {
-      ctx.font = `500 34px ${fontSans}`;
+      ctx.font = `500 33px ${fontSans}`;
       ctx.fillStyle = "#3E4A56";
       const sLines = wrapMixedText(ctx, card.subtitle, W - padX * 2, 3);
       sLines.forEach((sl) => {
         ctx.fillText(sl, padX, curY);
-        curY += 56;
+        curY += 52;
       });
-      curY += 28;
+      curY += 22;
     }
 
-    // Soft alternating cream / mist preview blocks (prefer real article highlights over generic filler!)
+    // Soft alternating cream / mist preview blocks (auto-fit so both highlights always show cleanly!)
     const realHighlights = Array.isArray(card.bullets) ? card.bullets.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 2) : [];
     const previewItems = realHighlights.length
       ? realHighlights
       : [
-          `拆解核心判断框架：把「${cleanTitle.slice(0, 18)}」落到可执行动作。`,
-          `共 ${totalPages} 页结构化卡片，含关键要点、对比表格与检查清单。`,
+          `核心主线：把「${cleanTitle.slice(0, 20)}」拆成可直接照做的关键要点。`,
+          `共 ${totalPages} 页结构化卡片，含核心结论、对比梳理与避坑清单。`,
         ];
+    const coverAvail = Math.max(240, 1210 - curY);
+    const hlFs = coverAvail < 320 ? 28 : 32;
+    const hlLH = Math.round(hlFs * 1.5);
+    const hlPadY = coverAvail < 320 ? 22 : 28;
     previewItems.forEach((txt, idx) => {
-      if (curY > 1060) return;
-      ctx.font = `500 33px ${fontSans}`;
+      if (curY > 1130) return;
+      ctx.font = `500 ${hlFs}px ${fontSans}`;
       const lines = wrapMixedText(ctx, txt, W - padX * 2 - 110, 3);
-      const bh = Math.max(128, lines.length * 52 + 64);
+      const bh = Math.max(96, lines.length * hlLH + hlPadY * 2);
       roundRectPath(ctx, padX, curY, W - padX * 2, bh, 22);
       ctx.fillStyle = idx % 2 === 0 ? creamFill : mistFill;
       ctx.fill();
 
-      ctx.font = `700 32px ${fontNum}`;
+      ctx.font = `700 ${hlFs}px ${fontNum}`;
       ctx.fillStyle = bronze;
-      ctx.fillText(String(idx + 1), padX + 34, curY + 72);
+      ctx.fillText(String(idx + 1), padX + 34, curY + hlPadY + hlFs * 0.85);
 
-      ctx.font = `500 33px ${fontSans}`;
+      ctx.font = `500 ${hlFs}px ${fontSans}`;
       ctx.fillStyle = bodyInk;
-      lines.forEach((ln, li) => ctx.fillText(ln, padX + 80, curY + 72 + li * 52));
-      curY += bh + 24;
+      lines.forEach((ln, li) => ctx.fillText(ln, padX + 80, curY + hlPadY + hlFs * 0.85 + li * hlLH));
+      curY += bh + 20;
     });
 
-    ctx.font = `500 28px ${fontSans}`;
+    ctx.font = `500 26px ${fontSans}`;
     ctx.fillStyle = muted;
-    ctx.fillText("左右滑动阅读完整卡片 · 可直接对照练习", padX, Math.min(curY + 34, 1230));
+    ctx.fillText("左右滑动阅读完整卡片 · 建议收藏备用", padX, Math.min(curY + 32, 1278));
     drawQuietFooter(true);
     return;
   }
 
   /* --- OUTRO (FINAL SLIDE) --- */
   if (card.type === "outro") {
-    let curY = 290;
+    let curY = 286;
     ctx.font = `700 58px ${fontSans}`;
     ctx.fillStyle = navy;
     ctx.fillText("写在最后", padX, curY);
     ctx.fillStyle = bronze;
     roundRectPath(ctx, padX, curY + 26, 110, 5, 2.5);
     ctx.fill();
-    curY += 96;
+    curY += 94;
 
     // Warm cream Key Insight quote card
-    ctx.font = `700 42px ${fontSans}`;
-    const qLines = wrapMixedText(ctx, card.heading || "把每一次思考与实践沉淀成可复用的方法论。", W - padX * 2 - 84, 4);
-    const qh = Math.max(240, qLines.length * 66 + 130);
+    ctx.font = `700 40px ${fontSans}`;
+    const qLines = wrapMixedText(ctx, card.heading || "把关键问题想透，工具才能真正替你省时间。", W - padX * 2 - 84, 4);
+    const qh = Math.max(220, qLines.length * 64 + 124);
     roundRectPath(ctx, padX, curY, W - padX * 2, qh, 24);
     ctx.fillStyle = creamFill;
     ctx.fill();
 
     ctx.font = `700 26px ${fontNum}`;
     ctx.fillStyle = bronze;
-    ctx.fillText("Key Insight", padX + 42, curY + 62);
+    ctx.fillText("Key Insight", padX + 42, curY + 60);
 
-    ctx.font = `700 42px ${fontSans}`;
+    ctx.font = `700 40px ${fontSans}`;
     ctx.fillStyle = navy;
-    qLines.forEach((ql, qi) => ctx.fillText(ql, padX + 42, curY + 126 + qi * 66));
-    curY += qh + 44;
+    qLines.forEach((ql, qi) => ctx.fillText(ql, padX + 42, curY + 124 + qi * 64));
+    curY += qh + 34;
 
-    // Author signature block (mirrors ref_404_article.html ending)
-    roundRectPath(ctx, padX, curY, W - padX * 2, 236, 22);
+    // Resource / Closing Note block (show real paper/repo links or takeaway instead of fixed generic slogan!)
+    if (card.takeaway) {
+      ctx.font = `500 28px ${fontSans}`;
+      const rLines = wrapMixedText(ctx, card.takeaway, W - padX * 2 - 80, 3);
+      const rh = Math.max(106, rLines.length * 44 + 62);
+      roundRectPath(ctx, padX, curY, W - padX * 2, rh, 20);
+      ctx.fillStyle = "#F8F9FB";
+      ctx.fill();
+      ctx.strokeStyle = "#E5E8EE";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = bodyInk;
+      rLines.forEach((rl, ri) => ctx.fillText(rl, padX + 40, curY + 52 + ri * 44));
+      curY += rh + 32;
+    }
+
+    // Author signature block
+    roundRectPath(ctx, padX, curY, W - padX * 2, 168, 22);
     ctx.fillStyle = mistFill;
     ctx.fill();
-    drawSignatureBadge(ctx, padX + 40, curY + 36, {
+    drawSignatureBadge(ctx, padX + 40, curY + 40, {
       theme,
       authorName,
-      authorBio: authorBio || "高校青年教师 · 每天学一点 AI、用一点 AI",
+      authorBio: authorBio || "知识管理 · 科研写作 · AI 效率实践",
       avatarImg,
       isDark: false,
     });
-    ctx.font = `700 32px ${fontSans}`;
-    ctx.fillStyle = navy;
-    ctx.fillText("愿你我都成为发光发热之人！", padX + 40, curY + 196);
 
     drawQuietFooter(false);
     return;
   }
 
   /* --- CONTENT CARDS (P2..Pn) --- */
-  let curY = 276;
-  ctx.font = `700 58px ${fontSans}`;
+  let curY = 266;
+  ctx.font = `700 54px ${fontSans}`;
   ctx.fillStyle = navy;
   const hLines = wrapMixedText(ctx, card.heading || `要点 ${pageIndex}`, W - padX * 2, 2);
   hLines.forEach((hl) => {
     ctx.fillText(hl, padX, curY);
-    curY += 78;
+    curY += 72;
   });
 
   // Short subtle bronze accent line under heading
   ctx.fillStyle = bronze;
-  roundRectPath(ctx, padX, curY - 40, 92, 5, 2.5);
+  roundRectPath(ctx, padX, curY - 40, 88, 5, 2.5);
   ctx.fill();
-  curY += 20;
+  curY += 8;
+
+  // One-sentence Core Lead (lets reader grasp the slide's key point in 3 seconds!)
+  if (card.subtitle) {
+    ctx.font = `600 30px ${fontSans}`;
+    const leadLines = wrapMixedText(ctx, card.subtitle, W - padX * 2 - 28, 2);
+    const leadH = leadLines.length * 44;
+    ctx.fillStyle = bronze;
+    roundRectPath(ctx, padX, curY - 22, 5, leadH + 4, 2.5);
+    ctx.fill();
+    ctx.fillStyle = navy;
+    leadLines.forEach((ll, li) => {
+      ctx.fillText(ll, padX + 22, curY + 8 + li * 44);
+    });
+    curY += leadH + 24;
+  } else {
+    curY += 12;
+  }
 
   const bullets = (card.bullets || []).filter(Boolean);
-  const contentBottomLimit = card.takeaway ? 1160 : 1280;
+  const skipTakeaway = card.layout === "quote" || (card.layout === "keynote" && (!bullets.length || bullets.includes(card.takeaway)));
+  const hasTakeaway = Boolean(card.takeaway && !skipTakeaway);
+  const contentBottomLimit = hasTakeaway ? 1148 : 1296;
 
   if (card.layout === "table" && card.tableData?.headers?.length >= 2) {
     const headers = card.tableData.headers;
     const rows = card.tableData.rows || [];
     const colCount = headers.length;
     const tableW = W - padX * 2;
-    const headerFs = colCount <= 3 ? 28 : colCount === 4 ? 25 : 22;
-    const cellFs = colCount <= 3 ? 26 : colCount === 4 ? 23 : 20;
-    const lineH = Math.round(cellFs * 1.5);
-    const cellPadX = colCount <= 3 ? 24 : 18;
-    const cellPadY = colCount <= 3 ? 22 : 18;
+    const availH = Math.max(320, contentBottomLimit - curY);
 
-    ctx.font = `700 ${headerFs}px ${fontSans}`;
-    const headerMinWidths = headers.map((h) => ctx.measureText(h || "").width + cellPadX * 2 + 8);
-    ctx.font = `500 ${cellFs}px ${fontSans}`;
-    const weights = headers.map((h, ci) => {
-      let bodyMax = 0;
-      rows.forEach((r) => {
-        const w = ctx.measureText(r?.[ci] || "").width + cellPadX * 2;
-        if (w > bodyMax) bodyMax = w;
+    // Auto-scale table typography so ALL rows (up to 6) fit cleanly without silent clipping!
+    const baseCellFs = colCount <= 3 ? 26 : colCount === 4 ? 23 : 20;
+    let chosenTable = null;
+    for (const delta of [0, -2, -4, -6]) {
+      const cellFs = Math.max(17, baseCellFs + delta);
+      const headerFs = Math.max(19, cellFs + 2);
+      const lineH = Math.round(cellFs * 1.44);
+      const cellPadX = colCount <= 3 ? 22 : 16;
+      const cellPadY = delta <= -4 ? 12 : delta <= -2 ? 15 : 19;
+
+      ctx.font = `700 ${headerFs}px ${fontSans}`;
+      const headerMinWidths = headers.map((h) => ctx.measureText(h || "").width + cellPadX * 2 + 8);
+      ctx.font = `500 ${cellFs}px ${fontSans}`;
+      const weights = headers.map((h, ci) => {
+        let bodyMax = 0;
+        rows.forEach((r) => {
+          const w = ctx.measureText(r?.[ci] || "").width + cellPadX * 2;
+          if (w > bodyMax) bodyMax = w;
+        });
+        return Math.max(Math.min(240, headerMinWidths[ci]), Math.min(360, bodyMax) * 0.88, 106);
       });
-      return Math.max(Math.min(250, headerMinWidths[ci]), Math.min(360, bodyMax) * 0.88, 110);
-    });
-    const sumW = weights.reduce((a, b) => a + b, 0) || 1;
-    let colWidths = weights.map((w) => (w / sumW) * tableW);
-    const minColW = Math.min(130, tableW / (colCount + 0.5));
-    colWidths = colWidths.map((w, ci) => Math.max(minColW, headerMinWidths[ci] <= 220 ? Math.max(w, headerMinWidths[ci]) : w));
-    const normSum = colWidths.reduce((a, b) => a + b, 0);
-    colWidths = colWidths.map((w) => (w / normSum) * tableW);
+      const sumW = weights.reduce((a, b) => a + b, 0) || 1;
+      let colWidths = weights.map((w) => (w / sumW) * tableW);
+      const minColW = Math.min(126, tableW / (colCount + 0.5));
+      colWidths = colWidths.map((w, ci) => Math.max(minColW, headerMinWidths[ci] <= 210 ? Math.max(w, headerMinWidths[ci]) : w));
+      const normSum = colWidths.reduce((a, b) => a + b, 0);
+      colWidths = colWidths.map((w) => (w / normSum) * tableW);
 
-    ctx.font = `700 ${headerFs}px ${fontSans}`;
-    const wrappedHeader = headers.map((h, ci) => wrapMixedText(ctx, h || "", colWidths[ci] - cellPadX * 2, 2));
-    const headerH = Math.max(74, Math.max(...wrappedHeader.map((ls) => Math.max(1, ls.length))) * Math.round(headerFs * 1.38) + cellPadY * 2);
+      ctx.font = `700 ${headerFs}px ${fontSans}`;
+      const wrappedHeader = headers.map((h, ci) => wrapMixedText(ctx, h || "", colWidths[ci] - cellPadX * 2, 2));
+      const headerH = Math.max(60, Math.max(...wrappedHeader.map((ls) => Math.max(1, ls.length))) * Math.round(headerFs * 1.36) + cellPadY * 2);
 
-    const measuredRows = [];
-    let totalRowsH = headerH;
-    for (const r of rows) {
-      const wrappedCells = headers.map((_, ci) => {
-        ctx.font = `${ci === 0 ? 700 : 500} ${cellFs}px ${fontSans}`;
-        return wrapMixedText(ctx, r?.[ci] || "—", colWidths[ci] - cellPadX * 2, 4);
-      });
-      const maxLines = Math.max(1, ...wrappedCells.map((ls) => Math.max(1, ls.length)));
-      const rowH = Math.max(68, maxLines * lineH + cellPadY * 2);
-      if (curY + totalRowsH + rowH > contentBottomLimit) break;
-      measuredRows.push({ cells: wrappedCells, h: rowH });
-      totalRowsH += rowH;
+      const measuredRows = [];
+      let totalRowsH = headerH;
+      let allFit = true;
+      for (const r of rows) {
+        const wrappedCells = headers.map((_, ci) => {
+          ctx.font = `${ci === 0 ? 700 : 500} ${cellFs}px ${fontSans}`;
+          return wrapMixedText(ctx, r?.[ci] || "—", colWidths[ci] - cellPadX * 2, 4);
+        });
+        const maxLines = Math.max(1, ...wrappedCells.map((ls) => Math.max(1, ls.length)));
+        const rowH = Math.max(54, maxLines * lineH + cellPadY * 2);
+        if (totalRowsH + rowH > availH) {
+          allFit = false;
+          break;
+        }
+        measuredRows.push({ cells: wrappedCells, h: rowH });
+        totalRowsH += rowH;
+      }
+      chosenTable = { cellFs, headerFs, lineH, cellPadX, colWidths, wrappedHeader, headerH, measuredRows, totalRowsH };
+      if (allFit) break;
     }
 
+    const { cellFs, headerFs, lineH, cellPadX, colWidths, wrappedHeader, headerH, measuredRows, totalRowsH } = chosenTable;
     const tableY = curY;
     ctx.save();
     roundRectPath(ctx, padX, tableY, tableW, totalRowsH, 20);
@@ -6092,11 +6169,11 @@ function renderEditorialMinimalCard(ctx, card, { theme, pageIndex, totalPages, a
     ctx.font = `700 ${headerFs}px ${fontSans}`;
     let colX = padX;
     wrappedHeader.forEach((lines, ci) => {
-      const blockH = lines.length * Math.round(headerFs * 1.38);
-      let ty = tableY + (headerH - blockH) / 2 + headerFs * 0.88;
+      const blockH = lines.length * Math.round(headerFs * 1.36);
+      let ty = tableY + (headerH - blockH) / 2 + headerFs * 0.86;
       lines.forEach((ln) => {
         ctx.fillText(ln, colX + cellPadX, ty);
-        ty += Math.round(headerFs * 1.38);
+        ty += Math.round(headerFs * 1.36);
       });
       colX += colWidths[ci];
     });
@@ -6117,7 +6194,7 @@ function renderEditorialMinimalCard(ctx, card, { theme, pageIndex, totalPages, a
         ctx.font = `${ci === 0 ? 700 : 500} ${cellFs}px ${fontSans}`;
         ctx.fillStyle = ci === 0 ? navy : bodyInk;
         const blockH = lines.length * lineH;
-        let ty = ry + (rowObj.h - blockH) / 2 + cellFs * 0.88;
+        let ty = ry + (rowObj.h - blockH) / 2 + cellFs * 0.86;
         lines.forEach((ln) => {
           ctx.fillText(ln, cx + cellPadX, ty);
           ty += lineH;
@@ -6132,53 +6209,71 @@ function renderEditorialMinimalCard(ctx, card, { theme, pageIndex, totalPages, a
     ctx.strokeStyle = "#E6E9EF";
     ctx.lineWidth = 2;
     ctx.stroke();
-    curY = tableY + totalRowsH + 28;
+    curY = tableY + totalRowsH + 24;
   } else if (card.layout === "quote") {
     const quoteMain = card.takeaway || bullets[0] || card.heading;
-    ctx.font = `700 42px ${fontSans}`;
+    ctx.font = `700 40px ${fontSans}`;
     const qls = wrapMixedText(ctx, quoteMain, W - padX * 2 - 84, 5);
-    const qh = Math.max(250, qls.length * 66 + 130);
+    const qh = Math.max(230, qls.length * 64 + 122);
     roundRectPath(ctx, padX, curY, W - padX * 2, qh, 24);
     ctx.fillStyle = creamFill;
     ctx.fill();
 
     ctx.font = `700 26px ${fontNum}`;
     ctx.fillStyle = bronze;
-    ctx.fillText("Key Insight", padX + 42, curY + 62);
+    ctx.fillText("Key Insight", padX + 42, curY + 60);
 
-    ctx.font = `700 42px ${fontSans}`;
+    ctx.font = `700 40px ${fontSans}`;
     ctx.fillStyle = navy;
-    qls.forEach((ql, qi) => ctx.fillText(ql, padX + 42, curY + 126 + qi * 66));
-    curY += qh + 32;
+    qls.forEach((ql, qi) => ctx.fillText(ql, padX + 42, curY + 122 + qi * 64));
+    curY += qh + 28;
 
-    if (bullets.length > 1) {
-      bullets.slice(1, 3).forEach((b, idx) => {
-        ctx.font = `500 32px ${fontSans}`;
-        const bl = wrapMixedText(ctx, b, W - padX * 2 - 80, 3);
-        const bh = bl.length * 50 + 54;
+    const restBullets = bullets.filter((b) => b !== quoteMain).slice(0, 3);
+    if (restBullets.length) {
+      const remH = Math.max(180, 1270 - curY);
+      const bFs = restBullets.length >= 3 || remH < 360 ? 28 : 31;
+      const bLH = Math.round(bFs * 1.5);
+      restBullets.forEach((b, idx) => {
+        if (curY > 1220) return;
+        ctx.font = `500 ${bFs}px ${fontSans}`;
+        const bl = wrapMixedText(ctx, b, W - padX * 2 - 76, 3);
+        const bh = bl.length * bLH + 44;
         roundRectPath(ctx, padX, curY, W - padX * 2, bh, 20);
         ctx.fillStyle = idx % 2 === 0 ? mistFill : creamFill;
         ctx.fill();
         ctx.fillStyle = bodyInk;
-        bl.forEach((line, li) => ctx.fillText(line, padX + 40, curY + 56 + li * 50));
-        curY += bh + 20;
+        bl.forEach((line, li) => ctx.fillText(line, padX + 38, curY + 22 + bFs * 0.88 + li * bLH));
+        curY += bh + 18;
       });
     }
   } else if (card.layout === "keynote") {
-    // Esther #3 Key Insight Dashed Editorial Note Card (floating badge + dashed accent frame!)
-    const noteItems = bullets.length ? bullets : [card.takeaway || card.heading];
-    noteItems.slice(0, 3).forEach((item, idx) => {
-      if (curY > contentBottomLimit - 140) return;
-      const splitM = item.match(/^([^：:]{2,18})[：:]\s*(.+)$/);
-      const badgeTxt = splitM ? splitM[1] : `Key Note 0${idx + 1}`;
-      const bodyTxt = splitM ? splitM[2] : item;
-      ctx.font = `500 33px ${fontSans}`;
-      const lines = wrapMixedText(ctx, bodyTxt, W - padX * 2 - 84, 4);
-      const boxH = Math.max(168, lines.length * 54 + 92);
-
-      // Dashed rounded card
+    // Esther #3 Key Insight Dashed Editorial Note Card (auto-fit so every note shows in full!)
+    const noteItems = (bullets.length ? bullets : [card.takeaway || card.heading]).slice(0, 4);
+    const availH = Math.max(300, contentBottomLimit - curY);
+    let chosenNotes = null;
+    for (const cfg of [
+      { fs: 32, gap: 36, padY: 32 },
+      { fs: 28, gap: 28, padY: 24 },
+      { fs: 25, gap: 22, padY: 18 },
+    ]) {
+      const lh = Math.round(cfg.fs * 1.52);
+      const measured = noteItems.map((item, idx) => {
+        const splitM = item.match(/^([^：:]{2,18})[：:]\s*(.+)$/);
+        const badgeTxt = splitM ? splitM[1] : `Key Note 0${idx + 1}`;
+        const bodyTxt = splitM ? splitM[2] : item;
+        ctx.font = `500 ${cfg.fs}px ${fontSans}`;
+        const lines = wrapMixedText(ctx, bodyTxt, W - padX * 2 - 84, 4);
+        const boxH = Math.max(116, lines.length * lh + cfg.padY * 2 + 24);
+        return { badgeTxt, lines, boxH };
+      });
+      const totalH = measured.reduce((s, m) => s + m.boxH + cfg.gap, 0);
+      chosenNotes = { ...cfg, lh, measured };
+      if (totalH <= availH) break;
+    }
+    chosenNotes.measured.forEach((m, idx) => {
+      if (curY + m.boxH > contentBottomLimit + 24) return;
       ctx.save();
-      roundRectPath(ctx, padX, curY + 18, W - padX * 2, boxH, 20);
+      roundRectPath(ctx, padX, curY + 16, W - padX * 2, m.boxH, 20);
       ctx.fillStyle = idx % 2 === 0 ? "#FFFFFF" : "#FCFBF7";
       ctx.fill();
       ctx.setLineDash([12, 8]);
@@ -6187,70 +6282,90 @@ function renderEditorialMinimalCard(ctx, card, { theme, pageIndex, totalPages, a
       ctx.stroke();
       ctx.restore();
 
-      // Floating eyebrow badge overlapping top border (Esther #3 signature!)
-      ctx.font = `700 26px ${fontSans}`;
-      const bw = ctx.measureText(badgeTxt).width + 32;
+      ctx.font = `700 ${Math.max(22, chosenNotes.fs - 6)}px ${fontSans}`;
+      const bw = ctx.measureText(m.badgeTxt).width + 30;
       ctx.fillStyle = "#FFFFFF";
-      ctx.fillRect(padX + 28, curY - 4, bw, 40);
+      ctx.fillRect(padX + 26, curY - 4, bw, 38);
       ctx.fillStyle = idx % 2 === 0 ? bronze : theme.accent;
-      ctx.fillText(badgeTxt, padX + 44, curY + 26);
+      ctx.fillText(m.badgeTxt, padX + 40, curY + 24);
 
-      ctx.font = `500 33px ${fontSans}`;
+      ctx.font = `500 ${chosenNotes.fs}px ${fontSans}`;
       ctx.fillStyle = bodyInk;
-      lines.forEach((ln, li) => ctx.fillText(ln, padX + 42, curY + 86 + li * 54));
-      curY += boxH + 42;
+      m.lines.forEach((ln, li) => ctx.fillText(ln, padX + 42, curY + 16 + chosenNotes.padY + chosenNotes.fs + li * chosenNotes.lh));
+      curY += m.boxH + chosenNotes.gap;
     });
   } else {
-    // Borderless alternating warm-cream (#FDF4E6) & cool-mist (#F5F7FA) blocks (404NotBoring signature!)
+    // Borderless alternating warm-cream & cool-mist blocks with AUTO-FIT sizing (ZERO dropped bullets!)
     const isSteps = card.layout === "steps";
-    bullets.forEach((item, idx) => {
-      if (curY > contentBottomLimit - 100) return;
-      const splitM = item.match(/^([^：:]{2,18})[：:]\s*(.+)$/);
-      const lead = splitM ? splitM[1] : "";
-      const rest = splitM ? splitM[2] : item;
-
-      ctx.font = `500 33px ${fontSans}`;
-      const textX = isSteps ? padX + 78 : padX + 38;
+    const availH = Math.max(300, contentBottomLimit - curY);
+    let chosenLayout = null;
+    for (const cfg of [
+      { fs: 32, leadFs: 30, gap: 20, padY: 26 },
+      { fs: 29, leadFs: 28, gap: 16, padY: 22 },
+      { fs: 26, leadFs: 26, gap: 14, padY: 18 },
+      { fs: 24, leadFs: 24, gap: 12, padY: 15 },
+    ]) {
+      const lh = Math.round(cfg.fs * 1.52);
+      const leadH = Math.round(cfg.leadFs * 1.48);
       const maxW = W - padX * 2 - (isSteps ? 114 : 76);
-      const bodyLines = wrapMixedText(ctx, rest, maxW, lead ? 3 : 4);
-      const cardH = Math.max(120, (lead ? 54 : 10) + bodyLines.length * 52 + 52);
+      const measured = bullets.map((item) => {
+        const splitM = item.match(/^([^：:]{2,18})[：:]\s*(.+)$/);
+        const lead = splitM ? splitM[1] : "";
+        const rest = splitM ? splitM[2] : item;
+        ctx.font = `500 ${cfg.fs}px ${fontSans}`;
+        const bodyLines = wrapMixedText(ctx, rest, maxW, lead ? 3 : 4);
+        const cardH = Math.max(88, cfg.padY * 2 + (lead ? leadH : 0) + bodyLines.length * lh);
+        return { lead, bodyLines, cardH };
+      });
+      const totalH = measured.reduce((s, m) => s + m.cardH + cfg.gap, 0);
+      chosenLayout = { ...cfg, lh, leadH, measured };
+      if (totalH <= availH) break;
+    }
 
-      roundRectPath(ctx, padX, curY, W - padX * 2, cardH, 22);
+    const textX = isSteps ? padX + 78 : padX + 38;
+    chosenLayout.measured.forEach((m, idx) => {
+      if (curY + m.cardH > contentBottomLimit + 28) return;
+      roundRectPath(ctx, padX, curY, W - padX * 2, m.cardH, 20);
       ctx.fillStyle = idx % 2 === 0 ? creamFill : mistFill;
       ctx.fill();
 
-      let ty = curY + 62;
+      let ty = curY + chosenLayout.padY + chosenLayout.fs * 0.88;
       if (isSteps) {
-        ctx.font = `700 32px ${fontNum}`;
+        ctx.font = `700 ${chosenLayout.fs}px ${fontNum}`;
         ctx.fillStyle = bronze;
         ctx.fillText(String(idx + 1), padX + 34, ty);
       }
-      if (lead) {
-        ctx.font = `700 31px ${fontSans}`;
+      if (m.lead) {
+        ctx.font = `700 ${chosenLayout.leadFs}px ${fontSans}`;
         ctx.fillStyle = card.layout === "compare" ? navy : bronze;
-        ctx.fillText(card.layout === "compare" ? `✓ ${lead}` : lead, textX, ty);
-        ty += 50;
+        ctx.fillText(card.layout === "compare" ? `✓ ${m.lead}` : m.lead, textX, ty);
+        ty += chosenLayout.leadH;
       }
-      ctx.font = `500 33px ${fontSans}`;
+      ctx.font = `500 ${chosenLayout.fs}px ${fontSans}`;
       ctx.fillStyle = bodyInk;
-      bodyLines.forEach((ln) => {
+      m.bodyLines.forEach((ln) => {
         ctx.fillText(ln, textX, ty);
-        ty += 52;
+        ty += chosenLayout.lh;
       });
-      curY += cardH + 22;
+      curY += m.cardH + chosenLayout.gap;
     });
   }
 
-  // Quiet bottom takeaway note (plain clean text directly below blocks, matching 404NotBoring)
-  const skipTakeaway = card.layout === "quote" || (card.layout === "keynote" && (!bullets.length || bullets.includes(card.takeaway)));
-  if (card.takeaway && !skipTakeaway) {
-    ctx.font = `500 28px ${fontSans}`;
-    ctx.fillStyle = "#4A5562";
-    const tkLines = wrapMixedText(ctx, `检查：${card.takeaway}`, W - padX * 2, 2);
-    let ty = Math.min(curY + 28, 1220);
-    tkLines.forEach((tl) => {
-      ctx.fillText(tl, padX, ty);
-      ty += 44;
+  // Clean bottom takeaway callout (NO forced "检查：" prefix!)
+  if (hasTakeaway) {
+    ctx.font = `600 28px ${fontSans}`;
+    const tkLines = wrapMixedText(ctx, card.takeaway, W - padX * 2 - 48, 2);
+    const tkH = Math.max(82, tkLines.length * 42 + 34);
+    const tkY = Math.min(Math.max(curY + 8, contentBottomLimit + 10), 1300 - tkH);
+    roundRectPath(ctx, padX, tkY, W - padX * 2, tkH, 16);
+    ctx.fillStyle = "#F8F6F1";
+    ctx.fill();
+    ctx.fillStyle = bronze;
+    roundRectPath(ctx, padX, tkY + 14, 6, tkH - 28, 3);
+    ctx.fill();
+    ctx.fillStyle = navy;
+    tkLines.forEach((tl, ti) => {
+      ctx.fillText(tl, padX + 28, tkY + 42 + ti * 42);
     });
   }
 
@@ -6324,27 +6439,36 @@ function renderXhsCardCanvas(
     const restHeading = mHi ? rawHeading.replace(/【[^】]+】/, "").trim() : rawHeading;
 
     if (hiWord) {
-      ctx.font = `700 72px ${fontDisplay}`;
+      const hiFs = hiWord.length > 8 ? 56 : 68;
+      ctx.font = `700 ${hiFs}px ${fontDisplay}`;
       const hiLines = wrapMixedText(ctx, hiWord, W - padX * 2 - 48, 2);
+      const hiLH = Math.round(hiFs * 1.48);
       hiLines.forEach((hl) => {
         const hw = Math.min(W - padX * 2, ctx.measureText(hl).width + 44);
-        roundRectPath(ctx, padX, curY - 64, hw, 92, 16);
+        roundRectPath(ctx, padX, curY - Math.round(hiFs * 0.88), hw, Math.round(hiFs * 1.28), 16);
         ctx.fillStyle = theme.pillBg;
         ctx.fill();
         ctx.fillStyle = theme.pillInk;
         ctx.fillText(hl, padX + 22, curY + 4);
-        curY += 110;
+        curY += hiLH;
       });
-      curY += 12;
+      curY += 10;
     }
 
     if (restHeading) {
-      ctx.font = `700 76px ${fontDisplay}`;
+      let tFs = restHeading.length > 20 ? 60 : 72;
+      ctx.font = `700 ${tFs}px ${fontDisplay}`;
+      let tLines = wrapMixedText(ctx, restHeading, W - padX * 2, 4);
+      if (tLines.length >= 4 && tFs > 56) {
+        tFs = 56;
+        ctx.font = `700 ${tFs}px ${fontDisplay}`;
+        tLines = wrapMixedText(ctx, restHeading, W - padX * 2, 4);
+      }
+      const tLH = Math.round(tFs * 1.36);
       ctx.fillStyle = theme.ink;
-      const tLines = wrapMixedText(ctx, restHeading, W - padX * 2, 4);
       tLines.forEach((tl) => {
         ctx.fillText(tl, padX, curY);
-        curY += 104;
+        curY += tLH;
       });
     }
 
@@ -6448,8 +6572,9 @@ function renderXhsCardCanvas(
 
     if (card.takeaway) {
       ctx.fillStyle = theme.muted;
-      ctx.font = `500 28px ${fontBody}`;
-      ctx.fillText(card.takeaway, padX, 1164);
+      ctx.font = `500 26px ${fontBody}`;
+      const tkLines = wrapMixedText(ctx, card.takeaway, W - padX * 2, 3);
+      tkLines.forEach((tl, ti) => ctx.fillText(tl, padX, 1156 + ti * 40));
     }
 
     // Iconic 3-color bottom brand bar
@@ -6501,69 +6626,94 @@ function renderXhsCardCanvas(
   });
 
   // Clean horizontal divider
-  curY += 8;
+  curY += 6;
   ctx.fillStyle = isDarkCard ? theme.gold : theme.rule;
   ctx.fillRect(padX, curY, isDarkCard ? 120 : W - padX * 2, isDarkCard ? 6 : 2);
-  curY += 54;
+  curY += 34;
+
+  // One-sentence Core Lead (lets reader grasp the slide's key point immediately!)
+  if (card.subtitle) {
+    ctx.font = `600 30px ${fontBody}`;
+    const leadLines = wrapMixedText(ctx, card.subtitle, W - padX * 2 - 28, 2);
+    const leadH = leadLines.length * 44;
+    ctx.fillStyle = theme.gold;
+    roundRectPath(ctx, padX, curY - 12, 5, leadH + 4, 2.5);
+    ctx.fill();
+    ctx.fillStyle = isDarkCard ? theme.gold : theme.ink;
+    leadLines.forEach((ll, li) => ctx.fillText(ll, padX + 22, curY + 18 + li * 44));
+    curY += leadH + 26;
+  } else {
+    curY += 14;
+  }
 
   const bullets = (card.bullets || []).filter(Boolean);
-  const contentBottomLimit = card.takeaway ? 1090 : 1270;
+  const skipTakeawayStd = card.layout === "quote" || (card.layout === "keynote" && (!bullets.length || bullets.includes(card.takeaway)));
+  const hasTakeawayStd = Boolean(card.takeaway && !skipTakeawayStd);
+  const contentBottomLimit = hasTakeawayStd ? 1126 : 1296;
 
   if (card.layout === "table" && card.tableData?.headers?.length >= 2) {
-    /* ===== PUBLICATION-GRADE NATIVE CANVAS TABLE CARD ===== */
+    /* ===== PUBLICATION-GRADE NATIVE CANVAS TABLE CARD (Auto-Fit) ===== */
     const headers = card.tableData.headers;
     const rows = card.tableData.rows || [];
     const colCount = headers.length;
     const tableW = W - padX * 2;
+    const availH = Math.max(320, contentBottomLimit - curY);
+    const baseCellFs = colCount <= 3 ? 26 : colCount === 4 ? 23 : 20;
 
-    // Auto-scale typography by column count so dense academic tables stay ultra-crisp
-    const headerFs = colCount <= 3 ? 28 : colCount === 4 ? 25 : 22;
-    const cellFs = colCount <= 3 ? 26 : colCount === 4 ? 23 : 20;
-    const lineH = Math.round(cellFs * 1.48);
-    const cellPadX = colCount <= 3 ? 24 : 18;
-    const cellPadY = colCount <= 3 ? 20 : 16;
+    let chosenTable = null;
+    for (const delta of [0, -2, -4, -6]) {
+      const cellFs = Math.max(17, baseCellFs + delta);
+      const headerFs = Math.max(19, cellFs + 2);
+      const lineH = Math.round(cellFs * 1.44);
+      const cellPadX = colCount <= 3 ? 22 : 16;
+      const cellPadY = delta <= -4 ? 12 : delta <= -2 ? 15 : 18;
 
-    // Smart proportional column widths: keep short/medium headers single-line while adapting to body text
-    ctx.font = `700 ${headerFs}px ${fontBody}`;
-    const headerMinWidths = headers.map((h) => ctx.measureText(h || "").width + cellPadX * 2 + 8);
-    ctx.font = `600 ${cellFs}px ${fontBody}`;
-    const weights = headers.map((h, ci) => {
-      let bodyMax = 0;
-      rows.forEach((r) => {
-        const w = ctx.measureText(r?.[ci] || "").width + cellPadX * 2;
-        if (w > bodyMax) bodyMax = w;
+      ctx.font = `700 ${headerFs}px ${fontBody}`;
+      const headerMinWidths = headers.map((h) => ctx.measureText(h || "").width + cellPadX * 2 + 8);
+      ctx.font = `600 ${cellFs}px ${fontBody}`;
+      const weights = headers.map((h, ci) => {
+        let bodyMax = 0;
+        rows.forEach((r) => {
+          const w = ctx.measureText(r?.[ci] || "").width + cellPadX * 2;
+          if (w > bodyMax) bodyMax = w;
+        });
+        return Math.max(Math.min(240, headerMinWidths[ci]), Math.min(360, bodyMax) * 0.88, 106);
       });
-      const headerTarget = Math.min(250, headerMinWidths[ci]);
-      const bodyTarget = Math.min(360, bodyMax);
-      return Math.max(headerTarget, bodyTarget * 0.88, 110);
-    });
-    const sumW = weights.reduce((a, b) => a + b, 0) || 1;
-    let colWidths = weights.map((w) => (w / sumW) * tableW);
-    const minColW = Math.min(130, tableW / (colCount + 0.5));
-    colWidths = colWidths.map((w, ci) =>
-      Math.max(minColW, headerMinWidths[ci] <= 220 ? Math.max(w, headerMinWidths[ci]) : w)
-    );
-    const normSum = colWidths.reduce((a, b) => a + b, 0);
-    colWidths = colWidths.map((w) => (w / normSum) * tableW);
+      const sumW = weights.reduce((a, b) => a + b, 0) || 1;
+      let colWidths = weights.map((w) => (w / sumW) * tableW);
+      const minColW = Math.min(126, tableW / (colCount + 0.5));
+      colWidths = colWidths.map((w, ci) =>
+        Math.max(minColW, headerMinWidths[ci] <= 210 ? Math.max(w, headerMinWidths[ci]) : w)
+      );
+      const normSum = colWidths.reduce((a, b) => a + b, 0);
+      colWidths = colWidths.map((w) => (w / normSum) * tableW);
 
-    // Pre-wrap header + every body row to compute exact dynamic row heights
-    ctx.font = `700 ${headerFs}px ${fontBody}`;
-    const wrappedHeader = headers.map((h, ci) => wrapMixedText(ctx, h || "", colWidths[ci] - cellPadX * 2, 2));
-    const headerH = Math.max(72, Math.max(...wrappedHeader.map((ls) => Math.max(1, ls.length))) * Math.round(headerFs * 1.38) + cellPadY * 2);
+      ctx.font = `700 ${headerFs}px ${fontBody}`;
+      const wrappedHeader = headers.map((h, ci) => wrapMixedText(ctx, h || "", colWidths[ci] - cellPadX * 2, 2));
+      const headerH = Math.max(58, Math.max(...wrappedHeader.map((ls) => Math.max(1, ls.length))) * Math.round(headerFs * 1.36) + cellPadY * 2);
 
-    const measuredRows = [];
-    let totalRowsH = headerH;
-    for (const r of rows) {
-      const wrappedCells = headers.map((_, ci) => {
-        ctx.font = `${ci === 0 ? 700 : 500} ${cellFs}px ${fontBody}`;
-        return wrapMixedText(ctx, r?.[ci] || "—", colWidths[ci] - cellPadX * 2, 4);
-      });
-      const maxLines = Math.max(1, ...wrappedCells.map((ls) => Math.max(1, ls.length)));
-      const rowH = Math.max(66, maxLines * lineH + cellPadY * 2);
-      if (curY + totalRowsH + rowH > contentBottomLimit + 20) break;
-      measuredRows.push({ cells: wrappedCells, h: rowH });
-      totalRowsH += rowH;
+      const measuredRows = [];
+      let totalRowsH = headerH;
+      let allFit = true;
+      for (const r of rows) {
+        const wrappedCells = headers.map((_, ci) => {
+          ctx.font = `${ci === 0 ? 700 : 500} ${cellFs}px ${fontBody}`;
+          return wrapMixedText(ctx, r?.[ci] || "—", colWidths[ci] - cellPadX * 2, 4);
+        });
+        const maxLines = Math.max(1, ...wrappedCells.map((ls) => Math.max(1, ls.length)));
+        const rowH = Math.max(52, maxLines * lineH + cellPadY * 2);
+        if (totalRowsH + rowH > availH) {
+          allFit = false;
+          break;
+        }
+        measuredRows.push({ cells: wrappedCells, h: rowH });
+        totalRowsH += rowH;
+      }
+      chosenTable = { cellFs, headerFs, lineH, cellPadX, colWidths, wrappedHeader, headerH, measuredRows, totalRowsH };
+      if (allFit) break;
     }
+
+    const { cellFs, headerFs, lineH, cellPadX, colWidths, wrappedHeader, headerH, measuredRows, totalRowsH } = chosenTable;
 
     // Draw outer rounded table container with clipping
     const tableY = curY;
@@ -6711,55 +6861,98 @@ function renderXhsCardCanvas(
       curY += boxH + 40;
     });
   } else if (card.layout === "steps") {
-    // Numbered Editorial Step Cards (no ugly red dots or left bars!)
-    bullets.forEach((item, idx) => {
-      if (curY > contentBottomLimit - 110) return;
-      ctx.font = `500 34px ${fontBody}`;
-      const lines = wrapMixedText(ctx, item, W - padX * 2 - 148, 3);
-      const cardH = Math.max(122, lines.length * 52 + 52);
+    // Numbered Editorial Step Cards with Auto-Fit & Bold Lead Split (ZERO clipped steps!)
+    const availH = Math.max(300, contentBottomLimit - curY);
+    let chosenSteps = null;
+    for (const cfg of [
+      { fs: 33, leadFs: 32, gap: 20, padY: 26 },
+      { fs: 29, leadFs: 29, gap: 16, padY: 20 },
+      { fs: 26, leadFs: 26, gap: 14, padY: 16 },
+      { fs: 24, leadFs: 24, gap: 12, padY: 14 },
+    ]) {
+      const lh = Math.round(cfg.fs * 1.5);
+      const leadH = Math.round(cfg.leadFs * 1.46);
+      const measured = bullets.map((item) => {
+        const splitM = item.match(/^([^：:]{2,18})[：:]\s*(.+)$/);
+        const lead = splitM ? splitM[1] : "";
+        const rest = splitM ? splitM[2] : item;
+        ctx.font = `500 ${cfg.fs}px ${fontBody}`;
+        const lines = wrapMixedText(ctx, rest, W - padX * 2 - 148, lead ? 3 : 4);
+        const cardH = Math.max(96, cfg.padY * 2 + (lead ? leadH : 0) + lines.length * lh);
+        return { lead, lines, cardH };
+      });
+      const totalH = measured.reduce((s, m) => s + m.cardH + cfg.gap, 0);
+      chosenSteps = { ...cfg, lh, leadH, measured };
+      if (totalH <= availH) break;
+    }
 
-      roundRectPath(ctx, padX, curY, W - padX * 2, cardH, 20);
+    chosenSteps.measured.forEach((m, idx) => {
+      if (curY + m.cardH > contentBottomLimit + 28) return;
+      roundRectPath(ctx, padX, curY, W - padX * 2, m.cardH, 20);
       ctx.fillStyle = isDarkCard ? "#1C212A" : theme.surface;
       ctx.fill();
       ctx.strokeStyle = theme.rule;
       ctx.lineWidth = 1.8;
       ctx.stroke();
 
-      // Number circle pill
-      roundRectPath(ctx, padX + 28, curY + 30, 62, 62, 16);
+      const badgeSize = chosenSteps.fs <= 26 ? 52 : 60;
+      roundRectPath(ctx, padX + 26, curY + Math.min(26, Math.round((m.cardH - badgeSize) / 2)), badgeSize, badgeSize, 14);
       ctx.fillStyle = idx === 0 ? theme.gold : isDarkCard ? "rgba(255,255,255,0.12)" : theme.bgAlt;
       ctx.fill();
       ctx.fillStyle = idx === 0 ? "#090304" : isDarkCard ? theme.darkInk : theme.ink;
-      ctx.font = `800 30px ${fontNum}`;
+      ctx.font = `800 ${chosenSteps.fs <= 26 ? 25 : 28}px ${fontNum}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(String(idx + 1).padStart(2, "0"), padX + 59, curY + 62);
+      ctx.fillText(String(idx + 1).padStart(2, "0"), padX + 26 + badgeSize / 2, curY + Math.min(26, Math.round((m.cardH - badgeSize) / 2)) + badgeSize / 2 + 1);
       ctx.textAlign = "left";
       ctx.textBaseline = "alphabetic";
 
+      let ty = curY + chosenSteps.padY + chosenSteps.fs * 0.88;
+      if (m.lead) {
+        ctx.fillStyle = isDarkCard ? theme.gold : theme.ink;
+        ctx.font = `700 ${chosenSteps.leadFs}px ${fontBody}`;
+        ctx.fillText(m.lead, padX + 108, ty);
+        ty += chosenSteps.leadH;
+      }
       ctx.fillStyle = isDarkCard ? theme.darkInk : theme.bodyInk;
-      ctx.font = `500 34px ${fontBody}`;
-      lines.forEach((ln, li) => {
-        ctx.fillText(ln, padX + 114, curY + 66 + li * 52);
+      ctx.font = `500 ${chosenSteps.fs}px ${fontBody}`;
+      m.lines.forEach((ln) => {
+        ctx.fillText(ln, padX + 108, ty);
+        ty += chosenSteps.lh;
       });
 
-      curY += cardH + 24;
+      curY += m.cardH + chosenSteps.gap;
     });
   } else {
-    // Clean Alternating Bento Rows ("points" | "compare" | "dark")
-    bullets.forEach((item, idx) => {
-      if (curY > contentBottomLimit - 100) return;
+    // Clean Alternating Bento Rows ("points" | "compare" | "dark") with AUTO-FIT sizing!
+    const availH = Math.max(300, contentBottomLimit - curY);
+    let chosenRows = null;
+    for (const cfg of [
+      { fs: 33, leadFs: 33, gap: 20, padY: 24 },
+      { fs: 29, leadFs: 29, gap: 16, padY: 20 },
+      { fs: 26, leadFs: 26, gap: 14, padY: 16 },
+      { fs: 24, leadFs: 24, gap: 12, padY: 14 },
+    ]) {
+      const lh = Math.round(cfg.fs * 1.5);
+      const leadH = Math.round(cfg.leadFs * 1.48);
+      const measured = bullets.map((item) => {
+        const splitM = item.match(/^([^：:]{2,18})[：:]\s*(.+)$/);
+        const lead = splitM ? splitM[1] : "";
+        const rest = splitM ? splitM[2] : item;
+        ctx.font = `500 ${cfg.fs}px ${fontBody}`;
+        const bodyLines = wrapMixedText(ctx, rest, W - padX * 2 - 76, lead ? 3 : 4);
+        const cardH = Math.max(84, cfg.padY * 2 + (lead ? leadH : 0) + bodyLines.length * lh);
+        return { lead, bodyLines, cardH };
+      });
+      const totalH = measured.reduce((s, m) => s + m.cardH + cfg.gap, 0);
+      chosenRows = { ...cfg, lh, leadH, measured };
+      if (totalH <= availH) break;
+    }
+
+    chosenRows.measured.forEach((m, idx) => {
+      if (curY + m.cardH > contentBottomLimit + 28) return;
       const isAlt = idx % 2 === 1;
-      // Split bold-like lead label before colon if present
-      const splitM = item.match(/^([^：:]{2,18})[：:]\s*(.+)$/);
-      const lead = splitM ? splitM[1] : "";
-      const rest = splitM ? splitM[2] : item;
-
-      ctx.font = `500 34px ${fontBody}`;
-      const bodyLines = wrapMixedText(ctx, rest, W - padX * 2 - 76, lead ? 3 : 4);
-      const cardH = (lead ? 56 : 14) + bodyLines.length * 52 + 44;
-
-      roundRectPath(ctx, padX, curY, W - padX * 2, cardH, 18);
+      roundRectPath(ctx, padX, curY, W - padX * 2, m.cardH, 18);
       if (isDarkCard) {
         ctx.fillStyle = isAlt ? "#1F2633" : "#181E28";
       } else {
@@ -6770,30 +6963,30 @@ function renderXhsCardCanvas(
       ctx.lineWidth = 1.6;
       ctx.stroke();
 
-      let ty = curY + 54;
-      if (lead) {
+      let ty = curY + chosenRows.padY + chosenRows.fs * 0.88;
+      if (m.lead) {
         ctx.fillStyle = isDarkCard ? theme.gold : theme.ink;
-        ctx.font = `700 34px ${fontBody}`;
-        ctx.fillText(card.layout === "compare" ? `✓ ${lead}` : lead, padX + 36, ty);
-        ty += 52;
+        ctx.font = `700 ${chosenRows.leadFs}px ${fontBody}`;
+        ctx.fillText(card.layout === "compare" ? `✓ ${m.lead}` : m.lead, padX + 36, ty);
+        ty += chosenRows.leadH;
       }
 
       ctx.fillStyle = isDarkCard ? theme.darkInk : theme.bodyInk;
-      ctx.font = `500 33px ${fontBody}`;
-      bodyLines.forEach((ln) => {
+      ctx.font = `500 ${chosenRows.fs}px ${fontBody}`;
+      m.bodyLines.forEach((ln) => {
         ctx.fillText(ln, padX + 36, ty);
-        ty += 52;
+        ty += chosenRows.lh;
       });
 
-      curY += cardH + 22;
+      curY += m.cardH + chosenRows.gap;
     });
   }
 
-  // Optional Bottom Takeaway Highlight Strip
-  const skipTakeawayStd = card.layout === "quote" || (card.layout === "keynote" && (!bullets.length || bullets.includes(card.takeaway)));
-  if (card.takeaway && !skipTakeawayStd) {
-    const tkY = Math.min(Math.max(curY + 12, 1110), 1140);
-    roundRectPath(ctx, padX, tkY, W - padX * 2, 142, 18);
+  // Optional Bottom Takeaway Highlight Strip (anchored safely below rendered content!)
+  if (hasTakeawayStd) {
+    const tkH = 136;
+    const tkY = Math.min(Math.max(curY + 12, contentBottomLimit + 18), 1320 - tkH);
+    roundRectPath(ctx, padX, tkY, W - padX * 2, tkH, 18);
     ctx.fillStyle = isDarkCard ? "rgba(251, 192, 36, 0.14)" : theme.quoteBg;
     ctx.fill();
     ctx.strokeStyle = theme.gold;
@@ -6801,13 +6994,13 @@ function renderXhsCardCanvas(
     ctx.stroke();
 
     ctx.fillStyle = isDarkCard ? theme.gold : theme.ink;
-    ctx.font = `700 24px ${fontBody}`;
-    ctx.fillText("KEY NOTE", padX + 30, tkY + 42);
+    ctx.font = `700 22px ${fontBody}`;
+    ctx.fillText("KEY NOTE", padX + 30, tkY + 38);
 
     ctx.fillStyle = isDarkCard ? theme.darkInk : theme.bodyInk;
-    ctx.font = `600 30px ${fontBody}`;
+    ctx.font = `600 29px ${fontBody}`;
     const tkLines = wrapMixedText(ctx, card.takeaway, W - padX * 2 - 60, 2);
-    tkLines.forEach((tl, ti) => ctx.fillText(tl, padX + 30, tkY + 84 + ti * 42));
+    tkLines.forEach((tl, ti) => ctx.fillText(tl, padX + 30, tkY + 78 + ti * 40));
   }
 
   // Consistent Editorial Footer
@@ -8121,31 +8314,31 @@ class ZoteroBridge {
 const XHS_REWRITE_ANGLES = [
   {
     key: "faithful",
-    label: "忠实原文",
-    desc: "严格按原文逻辑主线与核心干货提炼，保留真实数据/机制/表格，剔除废话不瞎编",
+    label: "忠实提炼",
+    desc: "先抓全文核心结论与主线，保留原文具体主体/数字/人话金句，去重不注水",
     instruction:
-      "忠实还原原文核心论点与逻辑主线：按原文实质小节分页，完整保留关键机制、模块名、真实数字与表格对比；严禁写成泛泛鸡汤，严禁编造原文没有的内容。",
+      "忠实还原原文核心论点、因果逻辑与作者原生表达口吻：先讲清全文最核心的判断，再按原文真实结构逐页展开具体机制、案例、数字或对比；保留原文抓人钩子与大白话金句，严禁改写成干瘪AI八股文，绝不为了凑页数跨页重复。",
   },
   {
     key: "howto",
-    label: "实操避坑",
-    desc: "聚焦痛点 → 具体操作步骤 → 常见坑与检查清单，适合工具/方法类文章",
+    label: "干货实操",
+    desc: "按「痛点场景 → 关键步骤 → 避坑清单」组织，让读者划完就能照着做",
     instruction:
-      "以「读者照着就能做」为导向，重点提炼：核心解决什么痛点 → 关键步骤/用法/模块分工 → 最容易踩的坑与检查清单；优先使用 steps 和 compare 版式。",
+      "以「读者划完就能立刻照着做」为导向：P2 直击真实使用痛点，中段拆解具体可执行的步骤与工具用法（优先 steps），最后给一份高频踩坑与核查清单（优先 compare/keynote），每步写具体动作不写空话。",
   },
   {
     key: "compare",
-    label: "表格对比",
-    desc: "重点梳理维度对照、指标数据与方案差异，优先产出高清表格卡",
+    label: "对比拆解",
+    desc: "提炼多方案/多模块差异与真实指标，优先产出清晰易扫的表格对比卡",
     instruction:
-      "重点提炼文章里的核心对比维度、多模块分工、方案优劣或实验数据；至少 1–2 页主动采用 layout:\"table\" 并给出结构清晰的 tableData（headers + rows），让读者一眼看懂差异。",
+      "重点梳理文章中的多方案、多模块、前后差异或实验数据对照：至少 1–2 页主动使用 layout:\"table\" 并给出结构紧凑的 tableData（表头简短、每格 4–18 字、最多 6 行），用表格一眼讲清差异，其余页只补充表格没说完的结论与选型建议。",
   },
   {
     key: "insight",
-    label: "观点金句",
-    desc: "强化反直觉钩子与深层因果洞见，提炼高信息密度观点卡",
+    label: "爆款观点",
+    desc: "强钩子破题 + 反常识判断 + 原文硬证据，适合小红书/公众号高收藏传播",
     instruction:
-      "强化认知反差与深层机制洞见：封面与前两页直接抛出反直觉结论或核心矛盾，中段用证据/案例展开拆解，适度搭配 quote 与 dark 重点卡。",
+      "强化认知反差与观点穿透力：封面与 P2 直接抛出最反直觉的核心判断或痛点冲突，中段用原文具体事实/数据/机制作为硬证据撑住观点，适度搭配 quote / keynote / dark 强视觉强调卡，严禁空洞鸡汤。",
   },
 ];
 
@@ -8271,29 +8464,35 @@ function stripThinkAndFences(raw) {
 
 function safeParseJson(raw) {
   const cleaned = stripThinkAndFences(raw);
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    const startObj = cleaned.indexOf("{");
-    const startArr = cleaned.indexOf("[");
-    let start = -1;
-    let end = -1;
-    if (startArr >= 0 && (startObj < 0 || startArr < startObj)) {
-      start = startArr;
-      end = cleaned.lastIndexOf("]");
-    } else if (startObj >= 0) {
-      start = startObj;
-      end = cleaned.lastIndexOf("}");
-    }
-    if (start >= 0 && end > start) {
+  const tryParse = (str) => {
+    try {
+      return JSON.parse(str);
+    } catch {
       try {
-        return JSON.parse(cleaned.slice(start, end + 1));
+        // Tolerate trailing commas before } or ] occasionally emitted by LLMs
+        return JSON.parse(str.replace(/,\s*([}\]])/g, "$1"));
       } catch {
         return null;
       }
     }
-    return null;
+  };
+  const direct = tryParse(cleaned);
+  if (direct !== null) return direct;
+  const startObj = cleaned.indexOf("{");
+  const startArr = cleaned.indexOf("[");
+  let start = -1;
+  let end = -1;
+  if (startArr >= 0 && (startObj < 0 || startArr < startObj)) {
+    start = startArr;
+    end = cleaned.lastIndexOf("]");
+  } else if (startObj >= 0) {
+    start = startObj;
+    end = cleaned.lastIndexOf("}");
   }
+  if (start >= 0 && end > start) {
+    return tryParse(cleaned.slice(start, end + 1));
+  }
+  return null;
 }
 
 /* ===== Smart Chinese Local NLP Helpers (Fallback & Instant Offline Parsing) ===== */
@@ -9184,36 +9383,52 @@ class AIEngine {
     if (this.isConfigured() && clean.length >= 20) {
       const outline = extractMarkdownOutline(clean);
       const bodyBudget = clean.slice(0, 14000);
-      const sys = `你是资深学术与科技专栏编辑，擅长把长文章高保真地提炼为小红书 / 公众号贴图号 3:4 滑动图文卡片。
-【核心原则（必须严格遵守）】
-1. **先抓真主线再分页**：先通读全文与目录骨架，找出文章最核心的 4–7 个实质信息点（痛点/机制/架构/对比/实操/结论），**每页只讲透 1 个独立主题**，绝不把两个不相关章节硬塞同一页。
-2. **严禁垃圾信息占页**：自动剔除开场客套、公众号结尾求关注/求在看/评论区互动话术、以及孤立 URL 堆砌。如果原文包含论文/代码/项目链接，请浓缩进尾页或最后一页的 takeaway，**绝不要为链接和求关注单独做一页**。
-3. **高保真零废话**：所有标题和要点必须锚定原文的具体名称、机制、数字、步骤或反常识判断；严禁编造原文未提及的数据，严禁出现空洞模板句（如「干货满满」「一篇值得收藏的实战笔记」），输出文本严禁包含 #、##、**、> 等原始 Markdown 符号。
-4. **善用表格卡**：当原文包含多方案对比、模块清单、指标数据或参数对照时，主动把该页设为 layout: "table" 并填写 tableData（2-4 列、2-6 行，表头简短、单元格凝练）。
-5. **当前提炼视角（${angleObj.label}）**：${angleObj.instruction}
-${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：${userFocus}` : ""}
+      const sys = `你是爆款知识类小红书与公众号贴图号资深主理人（对标 404NotBoring 等高信息密度极简图文风格），擅长把长笔记提炼成「3 秒看懂重点、一页讲透一件事、完全说人话」的 3:4 滑动贴图。
 
-请严格输出纯 JSON（不要额外解释）：
+【铁律（必须严格遵守，否则判定失败）】
+1. **先抓全文真主线再分页（严禁跨页复读）**：
+   - 先用 1 句话总结全文核心主旨（articleThesis），再在 slidePlan 里明确每页负责回答什么问题。
+   - **每一页必须承担完全不重叠的叙事职责**（例如：痛点冲突 / 核心结论 / 机制或模块对比表 / 实操步骤 / 避坑与适用边界）。
+   - **宁精勿滥**：按原文真实信息量决定页数，通常 **3–5 页内容页**最耐看（长干货最多 6 页），**绝不为了凑页数把同一组意思换个说法反复写两三页**！
+2. **保留原文主语、钩子与人话表达（严禁 AI 官腔黑话）**：
+   - 封面标题必须保留原文最抓人的具体主体、痛点或反差钩子（例如机构名/工具名/人群/核心数字），绝不要把活生生的原标题改写成干瘪死板的汇报题！
+   - **禁止生造 AI 腔四字黑话**（如「失守 / 失配 / 赋能 / 抓手 / 全景 / 矩阵 / 底层逻辑 / 生态闭环」——除非原文自己明确用了这个词）；优先直接保留或精简原文最戳人的大白话原句、具体数字和真实案例。
+3. **每页一硬结论，短而狠（拒绝大段文字墙）**：
+   - \`heading\`（8–18字）：本身就是一句**带判断/动作的完整短标题**（让读者只扫标题就能串起全文主线，不要写「核心机制」「存在问题」这种空标题）。
+   - \`lead\`（16–38字）：紧跟标题的 **1 句话核心结论/解读**，直接把这一页最想让读者记住的重点说穿。
+   - \`bullets\`：控制在 **2–3 条**（确实有 4 个并列硬点时最多 4 条），每条 **14–36 字**，尽量用「具体关键词：精炼事实/动作」格式，把重点放前半句，绝不写 50 字一大坨！
+4. **善用表格与视觉节奏**：
+   - 只要原文包含 3 个以上模块/工具/方案/指标对照，主动做成 \`layout: "table"\`，表头 2–4 列、单元格精简到 **4–18 字**、最多 6 行，保证手机端一眼扫清。
+   - 相邻两页版式尽量错开（如 \`points\` → \`table\` → \`keynote\` / \`steps\` → \`compare\` / \`dark\` / \`quote\`）。
+5. **自动清噪音、零编造、零原始符号**：
+   - 自动剔除开场客套、结尾「点个在看/转发/评论区互动」以及孤立链接页；原文里的论文/开源仓库/工具地址统一收入 \`outroResource\`。
+   - 严禁编造原文未提及的数字或结论；所有字段严禁残留 \`#\`、\`##\`、\`**\`、\`>\` 等原始 Markdown 符号。
+6. **当前提炼视角（${angleObj.label}）**：${angleObj.instruction}
+${userFocus ? `7. **用户特别指定的重点方向（最高优先级，务必围绕它组织主线）**：${userFocus}` : ""}
+
+请严格输出纯 JSON（不要任何解释或代码块以外文字）：
 {
-  "coverTitle": "12-22字精准封面主标题，用【】包住1个最关键的实体/概念词",
-  "coverSubtitle": "14-28字一句高信息量副标题，点出文章最核心的价值或解决的痛点",
-  "coverHighlights": ["16-30字具体看点1（来自原文真干货）", "16-30字具体看点2（来自原文真干货）"],
+  "articleThesis": "1句大白话讲透本文最核心的结论或价值（20-45字）",
+  "slidePlan": ["P2 这一页讲清什么重点", "P3 这一页讲清什么重点"],
+  "coverTitle": "12-24字保留原文主体与钩子的封面主标题，用【】包住1个最关键的实体或核心词",
+  "coverSubtitle": "14-32字说人话的副标题，直接点破痛点、价值或反常识结论",
+  "coverHighlights": ["14-26字具体看点1（来自原文硬干货）", "14-26字具体看点2（来自原文硬干货）"],
   "pages": [
     {
-      "badge": "PART 01",
-      "heading": "本页核心小标题（6-16字，直击本页重点）",
-      "layout": "steps|points|dark|quote|compare|table",
-      "bullets": ["每条18-52字具体干货，推荐「核心词：具体说明」格式；table页可留空"],
-      "tableData": {"headers": ["维度", "核心内容"], "rows": [["模块A", "具体作用"]]},
-      "takeaway": "可选的一句话洞见/避坑提醒或项目资源（15-38字）"
+      "badge": "2-5字真实板块标签，如 痛点直击 / 核心对比 / 实操顺序 / 关键避坑",
+      "heading": "8-18字带结论的本页主标题（说人话）",
+      "lead": "16-38字一句话讲透本页核心观点",
+      "layout": "points|steps|table|compare|keynote|quote|dark",
+      "bullets": ["每条14-36字，2-3条高密度具体事实/步骤；table页留空数组[]"],
+      "tableData": {"headers": ["维度", "核心内容"], "rows": [["模块A", "简明作用"]]},
+      "takeaway": "可选：14-32字一句最值得记住的原文金句或边界提醒（不与bullets重复）"
     }
   ],
-  "outroQuote": "14-32字紧扣本文核心主题的收尾金句（不要泛泛鸡汤）",
-  "outroResource": "可选：若原文有开源仓库/论文/工具地址，在此精炼标注，否则留空",
-  "xhsCaption": "120-260字发布配文，自然分段、忠实概括原文亮点、克制使用 Emoji",
-  "hashtags": ["#标签1", "#标签2", "#标签3", "#标签4", "#标签5", "#标签6"]
-}
-要求：pages 数量按文章信息量控制在 4–7 页，相邻页 layout 尽量交替，bullets 每页 3–4 条为佳。`;
+  "outroQuote": "14-32字紧扣本文主题的一句话收束金句（说人话、不要泛泛鸡汤）",
+  "outroResource": "可选：原文若有开源仓库/论文/工具名或关键链接在此精炼列出，否则留空",
+  "xhsCaption": "120-260字像真人博主写的发布配文，自然分段、忠实概括亮点、克制使用 Emoji",
+  "hashtags": ["#标签1", "#标签2", "#标签3", "#标签4", "#标签5"]
+}`;
 
       const userPrompt = [
         `文章标题：${docTitle || "未命名"}`,
@@ -9222,13 +9437,13 @@ ${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：$
         `\n文章完整正文：\n${bodyBudget}`,
       ].filter(Boolean).join("\n");
 
-      const raw = await this.callLLM(sys, userPrompt, { timeoutMs: 90000, temperature: 0.2 });
+      const raw = await this.callLLM(sys, userPrompt, { timeoutMs: 120000, temperature: 0.22 });
       const parsed = safeParseJson(raw);
       if (parsed && Array.isArray(parsed.pages) && parsed.pages.length) {
         const coverBullets = Array.isArray(parsed.coverHighlights)
           ? parsed.coverHighlights.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 2)
           : [];
-        const validLayouts = ["points", "steps", "dark", "quote", "compare", "table"];
+        const validLayouts = ["points", "steps", "dark", "quote", "compare", "table", "keynote"];
         const cards = [
           {
             id: "card-cover",
@@ -9236,7 +9451,7 @@ ${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：$
             layout: "cover",
             badge: "笔记卡片",
             heading: cleanCardText(parsed.coverTitle || docTitle || "核心拆解"),
-            subtitle: cleanCardText(parsed.coverSubtitle || ""),
+            subtitle: cleanCardText(parsed.coverSubtitle || parsed.articleThesis || ""),
             bullets: coverBullets,
             takeaway: coverBullets.join(" · "),
           },
@@ -9257,14 +9472,16 @@ ${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：$
             let layout = validLayouts.includes(p.layout) ? p.layout : "points";
             if (layout === "table" && !tableData) layout = "compare";
             if (tableData && (!Array.isArray(p.bullets) || !p.bullets.length)) layout = "table";
+            const cleanLead = cleanCardText(p.lead || p.subtitle || "");
+            const cleanHeading = cleanCardText(p.heading || `核心要点 ${idx + 1}`);
             return {
               id: `card-${idx + 1}`,
               type: "content",
               layout,
               badge: cleanCardText(p.badge || `PART ${String(idx + 1).padStart(2, "0")}`),
-              heading: cleanCardText(p.heading || `核心要点 ${idx + 1}`),
-              subtitle: "",
-              bullets: Array.isArray(p.bullets) ? p.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 5) : [],
+              heading: cleanHeading,
+              subtitle: cleanLead && cleanLead !== cleanHeading ? cleanLead : "",
+              bullets: Array.isArray(p.bullets) ? p.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 4) : [],
               tableData,
               takeaway: cleanCardText(p.takeaway || ""),
             };
@@ -9274,7 +9491,7 @@ ${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：$
             type: "outro",
             layout: "outro",
             badge: "总结与延伸",
-            heading: cleanCardText(parsed.outroQuote || "把关键机制吃透，才能把工具真正用出复利。"),
+            heading: cleanCardText(parsed.outroQuote || parsed.articleThesis || "把关键问题想透，工具才能真正替你省时间。"),
             subtitle: `关注 ${authorName} · ${authorBio}`,
             bullets: [],
             takeaway: cleanCardText(parsed.outroResource || "觉得有启发欢迎收藏备用，评论区交流你的实践经验"),
@@ -9284,12 +9501,18 @@ ${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：$
         const caption = parsed.xhsCaption
           ? `${parsed.xhsCaption.trim()}\n\n${hashtags.join(" ")}`
           : `${parsed.coverTitle || docTitle}\n\n${hashtags.join(" ")}`;
+        const thesis = cleanCardText(parsed.articleThesis || parsed.coverSubtitle || "");
+        const slidePlan = Array.isArray(parsed.slidePlan)
+          ? parsed.slidePlan.map((x) => cleanCardText(x)).filter(Boolean)
+          : parsed.pages.map((p, idx) => `P${idx + 2} ${cleanCardText(p.badge || p.heading || "")}`);
         return {
           source: "ai",
           angle: angleObj.key,
           deck: {
             title: String(parsed.coverTitle || docTitle || "").replace(/[【】]/g, ""),
             coverSubtitle: cleanCardText(parsed.coverSubtitle || ""),
+            thesis,
+            slidePlan,
             cards,
             xhsCaption: caption,
             hashtags,
@@ -9316,27 +9539,28 @@ ${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：$
       .map((c, i) => `P${i + 1}(${c.type === "cover" ? "封面" : c.type === "outro" ? "尾页" : c.layout}): ${c.heading || ""}`)
       .join("\n");
 
-    const sys = `你是资深知识博主内容编辑。现在只精修这一套小红书贴图中的【第 ${cardIndex + 1} 页】，不要改动其他页，也不要与其他页内容重复。
-请结合文章完整原文与用户要求，输出这一页修订后的纯 JSON：
+    const sys = `你是资深知识博主内容编辑。现在只精修这一套小红书/公众号贴图中的【第 ${cardIndex + 1} 页】，不要改动其他页，也不要与其他页内容重复。
+请结合文章完整原文与用户要求，用说人话、高信息密度、零AI官腔的方式输出这一页修订后的纯 JSON：
 {
-  "heading": "修订后的本页标题（封面可用【】高亮1个关键词）",
-  "subtitle": "封面副标题（非封面可留空）",
-  "layout": "steps|points|dark|quote|compare|table（封面保持cover，尾页保持outro）",
-  "bullets": ["2-4条紧扣原文核心干货的要点（封面填2条具体看点；table页可留空）"],
-  "tableData": {"headers": ["列1", "列2"], "rows": [["行1", "说明"]]},
-  "takeaway": "一句话关键提醒或洞见（可选）"
+  "badge": "2-5字真实板块标签（如 痛点直击 / 核心对比 / 实操步骤）",
+  "heading": "修订后的本页带结论标题（8-18字；封面可用【】高亮1个核心实体/关键词）",
+  "lead": "16-38字一句话讲透本页核心观点（封面即副标题）",
+  "layout": "steps|points|dark|quote|compare|table|keynote（封面保持cover，尾页保持outro）",
+  "bullets": ["2-3条紧扣原文核心干货的短要点，每条14-36字（封面填2条具体看点；table页留空[]）"],
+  "tableData": {"headers": ["列1", "列2"], "rows": [["行1", "简明说明"]]},
+  "takeaway": "可选：一句原文金句或关键提醒（14-32字，不与bullets重复）"
 }
-严禁出现原始 Markdown 符号（#、**、>），内容必须忠实于原文。`;
+严禁出现原始 Markdown 符号（#、**、>），严禁生造AI四字黑话，内容必须忠实于原文。`;
 
     const userPrompt = [
       `文章标题：${docTitle}`,
       `\n整套卡片目录（避免与其他页重复）：\n${siblings}`,
-      `\n当前第 ${cardIndex + 1} 页原内容：\n${JSON.stringify({ type: target.type, layout: target.layout, heading: target.heading, subtitle: target.subtitle, bullets: target.bullets, tableData: target.tableData, takeaway: target.takeaway })}`,
-      instruction ? `\n用户对本页的具体修改要求：${instruction}` : "\n请重新抓准这一页最核心、最有信息量的原文干货，去掉废话并提升可读性。",
+      `\n当前第 ${cardIndex + 1} 页原内容：\n${JSON.stringify({ type: target.type, badge: target.badge, layout: target.layout, heading: target.heading, lead: target.subtitle, bullets: target.bullets, tableData: target.tableData, takeaway: target.takeaway })}`,
+      instruction ? `\n用户对本页的具体修改要求：${instruction}` : "\n请重新抓准这一页最核心、最有信息量的原文重点，说人话讲清楚、去掉废话。",
       `\n文章原文：\n${clean}`,
     ].join("\n");
 
-    const raw = await this.callLLM(sys, userPrompt, { timeoutMs: 45000, temperature: 0.25 });
+    const raw = await this.callLLM(sys, userPrompt, { timeoutMs: 60000, temperature: 0.25 });
     const parsed = safeParseJson(raw);
     if (!parsed || typeof parsed !== "object") {
       return { ok: false, message: `单页重写失败：${this._lastError || "未解析出有效内容"}` };
@@ -9346,13 +9570,14 @@ ${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：$
       heading: cleanCardText(parsed.heading || target.heading),
       takeaway: cleanCardText(parsed.takeaway !== undefined ? parsed.takeaway : target.takeaway),
     };
+    if (parsed.badge) patch.badge = cleanCardText(parsed.badge);
     if (target.type === "cover") {
-      patch.subtitle = cleanCardText(parsed.subtitle || target.subtitle);
+      patch.subtitle = cleanCardText(parsed.lead || parsed.subtitle || target.subtitle);
       if (Array.isArray(parsed.bullets) && parsed.bullets.length) {
         patch.bullets = parsed.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 2);
       }
     } else if (target.type === "content") {
-      const validLayouts = ["points", "steps", "dark", "quote", "compare", "table"];
+      const validLayouts = ["points", "steps", "dark", "quote", "compare", "table", "keynote"];
       const rawTable = parsed.tableData;
       const hasTable =
         rawTable &&
@@ -9368,8 +9593,11 @@ ${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：$
         : target.tableData || null;
       patch.layout = validLayouts.includes(parsed.layout) ? parsed.layout : target.layout;
       if (patch.layout === "table" && !patch.tableData) patch.layout = "compare";
+      if (parsed.lead !== undefined || parsed.subtitle !== undefined) {
+        patch.subtitle = cleanCardText(parsed.lead || parsed.subtitle || "");
+      }
       if (Array.isArray(parsed.bullets)) {
-        patch.bullets = parsed.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 5);
+        patch.bullets = parsed.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 4);
       }
     }
     return { ok: true, patch };
@@ -20046,6 +20274,8 @@ class CreatorStudioComponent {
     this.cardAiLoading = false;
     this.aiAngle = "faithful";
     this.aiFocusNote = "";
+    this.aiThesis = "";
+    this.aiSlidePlan = [];
     this.exporting = false;
     this.pushingStatus = "";
     this.brandDrawerOpen = false;
@@ -20121,6 +20351,8 @@ class CreatorStudioComponent {
     this.cards = deck.cards;
     this.xhsCaption = deck.xhsCaption;
     this.coverSubtitle = deck.coverSubtitle || this.coverSubtitle;
+    this.aiThesis = "";
+    this.aiSlidePlan = [];
     if (this.activeCardIdx >= this.cards.length) this.activeCardIdx = 0;
   }
 
@@ -20153,8 +20385,10 @@ class CreatorStudioComponent {
         this.cards = res.deck.cards;
         this.xhsCaption = res.deck.xhsCaption || this.xhsCaption;
         this.coverSubtitle = res.deck.coverSubtitle || this.coverSubtitle;
+        this.aiThesis = res.source === "ai" ? (res.deck.thesis || "") : "";
+        this.aiSlidePlan = res.source === "ai" && Array.isArray(res.deck.slidePlan) ? res.deck.slidePlan : [];
         this.activeCardIdx = 0;
-        const angleLbl = XHS_REWRITE_ANGLES.find((a) => a.key === this.aiAngle)?.label || "忠实原文";
+        const angleLbl = XHS_REWRITE_ANGLES.find((a) => a.key === this.aiAngle)?.label || "忠实提炼";
         if (res.source === "ai") {
           bridge.notify(`✨ AI 已按「${angleLbl}」生成 ${this.cards.length} 张干货贴图与配文 ✓`);
         } else if (res.fallbackReason) {
@@ -20948,7 +21182,7 @@ class CreatorStudioComponent {
           el("input", {
             className: "ch-input ch-cr-focus-inp",
             type: "text",
-            placeholder: "可选：指定 AI 抓什么重点（如「重点讲 6 个模块分工与避坑，忽略开头寒暄」）回车改写",
+            placeholder: "可选：告诉 AI 这篇重点讲什么（如「重点讲清核心原理和 3 个避坑点，保留原文案例」）回车改写",
             value: this.aiFocusNote,
             onInput: (e) => { this.aiFocusNote = e.target.value; },
             onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) this.runAiAdapt(); },
@@ -20962,6 +21196,33 @@ class CreatorStudioComponent {
           }),
         ])
       );
+
+      // AI-extracted Thesis & Non-Overlapping Slide Map strip (instant transparency on what focus AI picked!)
+      if (this.aiThesis) {
+        this.previewPaneEl.appendChild(
+          el("div", { className: "ch-cr-thesis-strip" }, [
+            el("div", { className: "ch-cr-thesis-main" }, [
+              el("span", { className: "ch-cr-thesis-tag", text: "AI 抓取主线" }),
+              el("span", { className: "ch-cr-thesis-text", text: this.aiThesis }),
+            ]),
+            this.aiSlidePlan?.length
+              ? el("div", { className: "ch-cr-thesis-plan" }, this.aiSlidePlan.slice(0, 8).map((step, sIdx) =>
+                  el("button", {
+                    className: `ch-cr-plan-chip ${this.activeCardIdx === sIdx + 1 ? "is-active" : ""}`,
+                    type: "button",
+                    text: step,
+                    onClick: () => {
+                      if (sIdx + 1 < this.cards.length) {
+                        this.activeCardIdx = sIdx + 1;
+                        this.paintPreviewPane();
+                      }
+                    },
+                  })
+                ))
+              : null,
+          ])
+        );
+      }
 
       // Inline Active Card Quick Tweaker
       if (curCard) {
@@ -21035,7 +21296,7 @@ class CreatorStudioComponent {
             el("input", {
               className: "ch-input",
               type: "text",
-              placeholder: curCard.type === "cover" ? "封面主标题（【关键词】自动靛蓝高亮）" : "本页标题",
+              placeholder: curCard.type === "cover" ? "封面主标题（【关键词】自动高亮）" : "本页主标题（带核心结论）",
               value: curCard.heading || "",
               onInput: (e) => {
                 curCard.heading = e.target.value;
@@ -21045,7 +21306,7 @@ class CreatorStudioComponent {
             el("input", {
               className: "ch-input",
               type: "text",
-              placeholder: curCard.type === "cover" ? "封面副标题" : "底部 Note 一句话提醒（可选）",
+              placeholder: curCard.type === "cover" ? "封面副标题" : "底部一句话提醒 / 金句（可选）",
               value: curCard.type === "cover" ? (curCard.subtitle || "") : (curCard.takeaway || ""),
               onInput: (e) => {
                 if (curCard.type === "cover") curCard.subtitle = e.target.value;
@@ -21054,6 +21315,18 @@ class CreatorStudioComponent {
               },
             }),
           ]),
+          isContent
+            ? el("input", {
+                className: "ch-input ch-cr-lead-inp",
+                type: "text",
+                placeholder: "本页核心结论句（1 句话点透这页重点，紧跟标题下方显示，可选）",
+                value: curCard.subtitle || "",
+                onInput: (e) => {
+                  curCard.subtitle = e.target.value;
+                  this.repaintSingleCanvas(this.activeCardIdx);
+                },
+              })
+            : null,
           isContent && curCard.layout === "table"
             ? el("textarea", {
                 className: "ch-textarea ch-cr-ce-bullets ch-cr-table-edit",

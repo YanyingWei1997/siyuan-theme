@@ -11,31 +11,31 @@ import { parseMarkdownToXhsDeck, cleanSiYuanMarkdown } from "./creator-engine.js
 export const XHS_REWRITE_ANGLES = [
   {
     key: "faithful",
-    label: "忠实原文",
-    desc: "严格按原文逻辑主线与核心干货提炼，保留真实数据/机制/表格，剔除废话不瞎编",
+    label: "忠实提炼",
+    desc: "先抓全文核心结论与主线，保留原文具体主体/数字/人话金句，去重不注水",
     instruction:
-      "忠实还原原文核心论点与逻辑主线：按原文实质小节分页，完整保留关键机制、模块名、真实数字与表格对比；严禁写成泛泛鸡汤，严禁编造原文没有的内容。",
+      "忠实还原原文核心论点、因果逻辑与作者原生表达口吻：先讲清全文最核心的判断，再按原文真实结构逐页展开具体机制、案例、数字或对比；保留原文抓人钩子与大白话金句，严禁改写成干瘪AI八股文，绝不为了凑页数跨页重复。",
   },
   {
     key: "howto",
-    label: "实操避坑",
-    desc: "聚焦痛点 → 具体操作步骤 → 常见坑与检查清单，适合工具/方法类文章",
+    label: "干货实操",
+    desc: "按「痛点场景 → 关键步骤 → 避坑清单」组织，让读者划完就能照着做",
     instruction:
-      "以「读者照着就能做」为导向，重点提炼：核心解决什么痛点 → 关键步骤/用法/模块分工 → 最容易踩的坑与检查清单；优先使用 steps 和 compare 版式。",
+      "以「读者划完就能立刻照着做」为导向：P2 直击真实使用痛点，中段拆解具体可执行的步骤与工具用法（优先 steps），最后给一份高频踩坑与核查清单（优先 compare/keynote），每步写具体动作不写空话。",
   },
   {
     key: "compare",
-    label: "表格对比",
-    desc: "重点梳理维度对照、指标数据与方案差异，优先产出高清表格卡",
+    label: "对比拆解",
+    desc: "提炼多方案/多模块差异与真实指标，优先产出清晰易扫的表格对比卡",
     instruction:
-      "重点提炼文章里的核心对比维度、多模块分工、方案优劣或实验数据；至少 1–2 页主动采用 layout:\"table\" 并给出结构清晰的 tableData（headers + rows），让读者一眼看懂差异。",
+      "重点梳理文章中的多方案、多模块、前后差异或实验数据对照：至少 1–2 页主动使用 layout:\"table\" 并给出结构紧凑的 tableData（表头简短、每格 4–18 字、最多 6 行），用表格一眼讲清差异，其余页只补充表格没说完的结论与选型建议。",
   },
   {
     key: "insight",
-    label: "观点金句",
-    desc: "强化反直觉钩子与深层因果洞见，提炼高信息密度观点卡",
+    label: "爆款观点",
+    desc: "强钩子破题 + 反常识判断 + 原文硬证据，适合小红书/公众号高收藏传播",
     instruction:
-      "强化认知反差与深层机制洞见：封面与前两页直接抛出反直觉结论或核心矛盾，中段用证据/案例展开拆解，适度搭配 quote 与 dark 重点卡。",
+      "强化认知反差与观点穿透力：封面与 P2 直接抛出最反直觉的核心判断或痛点冲突，中段用原文具体事实/数据/机制作为硬证据撑住观点，适度搭配 quote / keynote / dark 强视觉强调卡，严禁空洞鸡汤。",
   },
 ];
 
@@ -163,29 +163,35 @@ function stripThinkAndFences(raw) {
 
 function safeParseJson(raw) {
   const cleaned = stripThinkAndFences(raw);
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    const startObj = cleaned.indexOf("{");
-    const startArr = cleaned.indexOf("[");
-    let start = -1;
-    let end = -1;
-    if (startArr >= 0 && (startObj < 0 || startArr < startObj)) {
-      start = startArr;
-      end = cleaned.lastIndexOf("]");
-    } else if (startObj >= 0) {
-      start = startObj;
-      end = cleaned.lastIndexOf("}");
-    }
-    if (start >= 0 && end > start) {
+  const tryParse = (str) => {
+    try {
+      return JSON.parse(str);
+    } catch {
       try {
-        return JSON.parse(cleaned.slice(start, end + 1));
+        // Tolerate trailing commas before } or ] occasionally emitted by LLMs
+        return JSON.parse(str.replace(/,\s*([}\]])/g, "$1"));
       } catch {
         return null;
       }
     }
-    return null;
+  };
+  const direct = tryParse(cleaned);
+  if (direct !== null) return direct;
+  const startObj = cleaned.indexOf("{");
+  const startArr = cleaned.indexOf("[");
+  let start = -1;
+  let end = -1;
+  if (startArr >= 0 && (startObj < 0 || startArr < startObj)) {
+    start = startArr;
+    end = cleaned.lastIndexOf("]");
+  } else if (startObj >= 0) {
+    start = startObj;
+    end = cleaned.lastIndexOf("}");
   }
+  if (start >= 0 && end > start) {
+    return tryParse(cleaned.slice(start, end + 1));
+  }
+  return null;
 }
 
 /* ===== Smart Chinese Local NLP Helpers (Fallback & Instant Offline Parsing) ===== */
@@ -1083,36 +1089,52 @@ export class AIEngine {
     if (this.isConfigured() && clean.length >= 20) {
       const outline = extractMarkdownOutline(clean);
       const bodyBudget = clean.slice(0, 14000);
-      const sys = `你是资深学术与科技专栏编辑，擅长把长文章高保真地提炼为小红书 / 公众号贴图号 3:4 滑动图文卡片。
-【核心原则（必须严格遵守）】
-1. **先抓真主线再分页**：先通读全文与目录骨架，找出文章最核心的 4–7 个实质信息点（痛点/机制/架构/对比/实操/结论），**每页只讲透 1 个独立主题**，绝不把两个不相关章节硬塞同一页。
-2. **严禁垃圾信息占页**：自动剔除开场客套、公众号结尾求关注/求在看/评论区互动话术、以及孤立 URL 堆砌。如果原文包含论文/代码/项目链接，请浓缩进尾页或最后一页的 takeaway，**绝不要为链接和求关注单独做一页**。
-3. **高保真零废话**：所有标题和要点必须锚定原文的具体名称、机制、数字、步骤或反常识判断；严禁编造原文未提及的数据，严禁出现空洞模板句（如「干货满满」「一篇值得收藏的实战笔记」），输出文本严禁包含 #、##、**、> 等原始 Markdown 符号。
-4. **善用表格卡**：当原文包含多方案对比、模块清单、指标数据或参数对照时，主动把该页设为 layout: "table" 并填写 tableData（2-4 列、2-6 行，表头简短、单元格凝练）。
-5. **当前提炼视角（${angleObj.label}）**：${angleObj.instruction}
-${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：${userFocus}` : ""}
+      const sys = `你是爆款知识类小红书与公众号贴图号资深主理人（对标 404NotBoring 等高信息密度极简图文风格），擅长把长笔记提炼成「3 秒看懂重点、一页讲透一件事、完全说人话」的 3:4 滑动贴图。
 
-请严格输出纯 JSON（不要额外解释）：
+【铁律（必须严格遵守，否则判定失败）】
+1. **先抓全文真主线再分页（严禁跨页复读）**：
+   - 先用 1 句话总结全文核心主旨（articleThesis），再在 slidePlan 里明确每页负责回答什么问题。
+   - **每一页必须承担完全不重叠的叙事职责**（例如：痛点冲突 / 核心结论 / 机制或模块对比表 / 实操步骤 / 避坑与适用边界）。
+   - **宁精勿滥**：按原文真实信息量决定页数，通常 **3–5 页内容页**最耐看（长干货最多 6 页），**绝不为了凑页数把同一组意思换个说法反复写两三页**！
+2. **保留原文主语、钩子与人话表达（严禁 AI 官腔黑话）**：
+   - 封面标题必须保留原文最抓人的具体主体、痛点或反差钩子（例如机构名/工具名/人群/核心数字），绝不要把活生生的原标题改写成干瘪死板的汇报题！
+   - **禁止生造 AI 腔四字黑话**（如「失守 / 失配 / 赋能 / 抓手 / 全景 / 矩阵 / 底层逻辑 / 生态闭环」——除非原文自己明确用了这个词）；优先直接保留或精简原文最戳人的大白话原句、具体数字和真实案例。
+3. **每页一硬结论，短而狠（拒绝大段文字墙）**：
+   - \`heading\`（8–18字）：本身就是一句**带判断/动作的完整短标题**（让读者只扫标题就能串起全文主线，不要写「核心机制」「存在问题」这种空标题）。
+   - \`lead\`（16–38字）：紧跟标题的 **1 句话核心结论/解读**，直接把这一页最想让读者记住的重点说穿。
+   - \`bullets\`：控制在 **2–3 条**（确实有 4 个并列硬点时最多 4 条），每条 **14–36 字**，尽量用「具体关键词：精炼事实/动作」格式，把重点放前半句，绝不写 50 字一大坨！
+4. **善用表格与视觉节奏**：
+   - 只要原文包含 3 个以上模块/工具/方案/指标对照，主动做成 \`layout: "table"\`，表头 2–4 列、单元格精简到 **4–18 字**、最多 6 行，保证手机端一眼扫清。
+   - 相邻两页版式尽量错开（如 \`points\` → \`table\` → \`keynote\` / \`steps\` → \`compare\` / \`dark\` / \`quote\`）。
+5. **自动清噪音、零编造、零原始符号**：
+   - 自动剔除开场客套、结尾「点个在看/转发/评论区互动」以及孤立链接页；原文里的论文/开源仓库/工具地址统一收入 \`outroResource\`。
+   - 严禁编造原文未提及的数字或结论；所有字段严禁残留 \`#\`、\`##\`、\`**\`、\`>\` 等原始 Markdown 符号。
+6. **当前提炼视角（${angleObj.label}）**：${angleObj.instruction}
+${userFocus ? `7. **用户特别指定的重点方向（最高优先级，务必围绕它组织主线）**：${userFocus}` : ""}
+
+请严格输出纯 JSON（不要任何解释或代码块以外文字）：
 {
-  "coverTitle": "12-22字精准封面主标题，用【】包住1个最关键的实体/概念词",
-  "coverSubtitle": "14-28字一句高信息量副标题，点出文章最核心的价值或解决的痛点",
-  "coverHighlights": ["16-30字具体看点1（来自原文真干货）", "16-30字具体看点2（来自原文真干货）"],
+  "articleThesis": "1句大白话讲透本文最核心的结论或价值（20-45字）",
+  "slidePlan": ["P2 这一页讲清什么重点", "P3 这一页讲清什么重点"],
+  "coverTitle": "12-24字保留原文主体与钩子的封面主标题，用【】包住1个最关键的实体或核心词",
+  "coverSubtitle": "14-32字说人话的副标题，直接点破痛点、价值或反常识结论",
+  "coverHighlights": ["14-26字具体看点1（来自原文硬干货）", "14-26字具体看点2（来自原文硬干货）"],
   "pages": [
     {
-      "badge": "PART 01",
-      "heading": "本页核心小标题（6-16字，直击本页重点）",
-      "layout": "steps|points|dark|quote|compare|table",
-      "bullets": ["每条18-52字具体干货，推荐「核心词：具体说明」格式；table页可留空"],
-      "tableData": {"headers": ["维度", "核心内容"], "rows": [["模块A", "具体作用"]]},
-      "takeaway": "可选的一句话洞见/避坑提醒或项目资源（15-38字）"
+      "badge": "2-5字真实板块标签，如 痛点直击 / 核心对比 / 实操顺序 / 关键避坑",
+      "heading": "8-18字带结论的本页主标题（说人话）",
+      "lead": "16-38字一句话讲透本页核心观点",
+      "layout": "points|steps|table|compare|keynote|quote|dark",
+      "bullets": ["每条14-36字，2-3条高密度具体事实/步骤；table页留空数组[]"],
+      "tableData": {"headers": ["维度", "核心内容"], "rows": [["模块A", "简明作用"]]},
+      "takeaway": "可选：14-32字一句最值得记住的原文金句或边界提醒（不与bullets重复）"
     }
   ],
-  "outroQuote": "14-32字紧扣本文核心主题的收尾金句（不要泛泛鸡汤）",
-  "outroResource": "可选：若原文有开源仓库/论文/工具地址，在此精炼标注，否则留空",
-  "xhsCaption": "120-260字发布配文，自然分段、忠实概括原文亮点、克制使用 Emoji",
-  "hashtags": ["#标签1", "#标签2", "#标签3", "#标签4", "#标签5", "#标签6"]
-}
-要求：pages 数量按文章信息量控制在 4–7 页，相邻页 layout 尽量交替，bullets 每页 3–4 条为佳。`;
+  "outroQuote": "14-32字紧扣本文主题的一句话收束金句（说人话、不要泛泛鸡汤）",
+  "outroResource": "可选：原文若有开源仓库/论文/工具名或关键链接在此精炼列出，否则留空",
+  "xhsCaption": "120-260字像真人博主写的发布配文，自然分段、忠实概括亮点、克制使用 Emoji",
+  "hashtags": ["#标签1", "#标签2", "#标签3", "#标签4", "#标签5"]
+}`;
 
       const userPrompt = [
         `文章标题：${docTitle || "未命名"}`,
@@ -1121,13 +1143,13 @@ ${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：$
         `\n文章完整正文：\n${bodyBudget}`,
       ].filter(Boolean).join("\n");
 
-      const raw = await this.callLLM(sys, userPrompt, { timeoutMs: 90000, temperature: 0.2 });
+      const raw = await this.callLLM(sys, userPrompt, { timeoutMs: 120000, temperature: 0.22 });
       const parsed = safeParseJson(raw);
       if (parsed && Array.isArray(parsed.pages) && parsed.pages.length) {
         const coverBullets = Array.isArray(parsed.coverHighlights)
           ? parsed.coverHighlights.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 2)
           : [];
-        const validLayouts = ["points", "steps", "dark", "quote", "compare", "table"];
+        const validLayouts = ["points", "steps", "dark", "quote", "compare", "table", "keynote"];
         const cards = [
           {
             id: "card-cover",
@@ -1135,7 +1157,7 @@ ${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：$
             layout: "cover",
             badge: "笔记卡片",
             heading: cleanCardText(parsed.coverTitle || docTitle || "核心拆解"),
-            subtitle: cleanCardText(parsed.coverSubtitle || ""),
+            subtitle: cleanCardText(parsed.coverSubtitle || parsed.articleThesis || ""),
             bullets: coverBullets,
             takeaway: coverBullets.join(" · "),
           },
@@ -1156,14 +1178,16 @@ ${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：$
             let layout = validLayouts.includes(p.layout) ? p.layout : "points";
             if (layout === "table" && !tableData) layout = "compare";
             if (tableData && (!Array.isArray(p.bullets) || !p.bullets.length)) layout = "table";
+            const cleanLead = cleanCardText(p.lead || p.subtitle || "");
+            const cleanHeading = cleanCardText(p.heading || `核心要点 ${idx + 1}`);
             return {
               id: `card-${idx + 1}`,
               type: "content",
               layout,
               badge: cleanCardText(p.badge || `PART ${String(idx + 1).padStart(2, "0")}`),
-              heading: cleanCardText(p.heading || `核心要点 ${idx + 1}`),
-              subtitle: "",
-              bullets: Array.isArray(p.bullets) ? p.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 5) : [],
+              heading: cleanHeading,
+              subtitle: cleanLead && cleanLead !== cleanHeading ? cleanLead : "",
+              bullets: Array.isArray(p.bullets) ? p.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 4) : [],
               tableData,
               takeaway: cleanCardText(p.takeaway || ""),
             };
@@ -1173,7 +1197,7 @@ ${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：$
             type: "outro",
             layout: "outro",
             badge: "总结与延伸",
-            heading: cleanCardText(parsed.outroQuote || "把关键机制吃透，才能把工具真正用出复利。"),
+            heading: cleanCardText(parsed.outroQuote || parsed.articleThesis || "把关键问题想透，工具才能真正替你省时间。"),
             subtitle: `关注 ${authorName} · ${authorBio}`,
             bullets: [],
             takeaway: cleanCardText(parsed.outroResource || "觉得有启发欢迎收藏备用，评论区交流你的实践经验"),
@@ -1183,12 +1207,18 @@ ${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：$
         const caption = parsed.xhsCaption
           ? `${parsed.xhsCaption.trim()}\n\n${hashtags.join(" ")}`
           : `${parsed.coverTitle || docTitle}\n\n${hashtags.join(" ")}`;
+        const thesis = cleanCardText(parsed.articleThesis || parsed.coverSubtitle || "");
+        const slidePlan = Array.isArray(parsed.slidePlan)
+          ? parsed.slidePlan.map((x) => cleanCardText(x)).filter(Boolean)
+          : parsed.pages.map((p, idx) => `P${idx + 2} ${cleanCardText(p.badge || p.heading || "")}`);
         return {
           source: "ai",
           angle: angleObj.key,
           deck: {
             title: String(parsed.coverTitle || docTitle || "").replace(/[【】]/g, ""),
             coverSubtitle: cleanCardText(parsed.coverSubtitle || ""),
+            thesis,
+            slidePlan,
             cards,
             xhsCaption: caption,
             hashtags,
@@ -1215,27 +1245,28 @@ ${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：$
       .map((c, i) => `P${i + 1}(${c.type === "cover" ? "封面" : c.type === "outro" ? "尾页" : c.layout}): ${c.heading || ""}`)
       .join("\n");
 
-    const sys = `你是资深知识博主内容编辑。现在只精修这一套小红书贴图中的【第 ${cardIndex + 1} 页】，不要改动其他页，也不要与其他页内容重复。
-请结合文章完整原文与用户要求，输出这一页修订后的纯 JSON：
+    const sys = `你是资深知识博主内容编辑。现在只精修这一套小红书/公众号贴图中的【第 ${cardIndex + 1} 页】，不要改动其他页，也不要与其他页内容重复。
+请结合文章完整原文与用户要求，用说人话、高信息密度、零AI官腔的方式输出这一页修订后的纯 JSON：
 {
-  "heading": "修订后的本页标题（封面可用【】高亮1个关键词）",
-  "subtitle": "封面副标题（非封面可留空）",
-  "layout": "steps|points|dark|quote|compare|table（封面保持cover，尾页保持outro）",
-  "bullets": ["2-4条紧扣原文核心干货的要点（封面填2条具体看点；table页可留空）"],
-  "tableData": {"headers": ["列1", "列2"], "rows": [["行1", "说明"]]},
-  "takeaway": "一句话关键提醒或洞见（可选）"
+  "badge": "2-5字真实板块标签（如 痛点直击 / 核心对比 / 实操步骤）",
+  "heading": "修订后的本页带结论标题（8-18字；封面可用【】高亮1个核心实体/关键词）",
+  "lead": "16-38字一句话讲透本页核心观点（封面即副标题）",
+  "layout": "steps|points|dark|quote|compare|table|keynote（封面保持cover，尾页保持outro）",
+  "bullets": ["2-3条紧扣原文核心干货的短要点，每条14-36字（封面填2条具体看点；table页留空[]）"],
+  "tableData": {"headers": ["列1", "列2"], "rows": [["行1", "简明说明"]]},
+  "takeaway": "可选：一句原文金句或关键提醒（14-32字，不与bullets重复）"
 }
-严禁出现原始 Markdown 符号（#、**、>），内容必须忠实于原文。`;
+严禁出现原始 Markdown 符号（#、**、>），严禁生造AI四字黑话，内容必须忠实于原文。`;
 
     const userPrompt = [
       `文章标题：${docTitle}`,
       `\n整套卡片目录（避免与其他页重复）：\n${siblings}`,
-      `\n当前第 ${cardIndex + 1} 页原内容：\n${JSON.stringify({ type: target.type, layout: target.layout, heading: target.heading, subtitle: target.subtitle, bullets: target.bullets, tableData: target.tableData, takeaway: target.takeaway })}`,
-      instruction ? `\n用户对本页的具体修改要求：${instruction}` : "\n请重新抓准这一页最核心、最有信息量的原文干货，去掉废话并提升可读性。",
+      `\n当前第 ${cardIndex + 1} 页原内容：\n${JSON.stringify({ type: target.type, badge: target.badge, layout: target.layout, heading: target.heading, lead: target.subtitle, bullets: target.bullets, tableData: target.tableData, takeaway: target.takeaway })}`,
+      instruction ? `\n用户对本页的具体修改要求：${instruction}` : "\n请重新抓准这一页最核心、最有信息量的原文重点，说人话讲清楚、去掉废话。",
       `\n文章原文：\n${clean}`,
     ].join("\n");
 
-    const raw = await this.callLLM(sys, userPrompt, { timeoutMs: 45000, temperature: 0.25 });
+    const raw = await this.callLLM(sys, userPrompt, { timeoutMs: 60000, temperature: 0.25 });
     const parsed = safeParseJson(raw);
     if (!parsed || typeof parsed !== "object") {
       return { ok: false, message: `单页重写失败：${this._lastError || "未解析出有效内容"}` };
@@ -1245,13 +1276,14 @@ ${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：$
       heading: cleanCardText(parsed.heading || target.heading),
       takeaway: cleanCardText(parsed.takeaway !== undefined ? parsed.takeaway : target.takeaway),
     };
+    if (parsed.badge) patch.badge = cleanCardText(parsed.badge);
     if (target.type === "cover") {
-      patch.subtitle = cleanCardText(parsed.subtitle || target.subtitle);
+      patch.subtitle = cleanCardText(parsed.lead || parsed.subtitle || target.subtitle);
       if (Array.isArray(parsed.bullets) && parsed.bullets.length) {
         patch.bullets = parsed.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 2);
       }
     } else if (target.type === "content") {
-      const validLayouts = ["points", "steps", "dark", "quote", "compare", "table"];
+      const validLayouts = ["points", "steps", "dark", "quote", "compare", "table", "keynote"];
       const rawTable = parsed.tableData;
       const hasTable =
         rawTable &&
@@ -1267,8 +1299,11 @@ ${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：$
         : target.tableData || null;
       patch.layout = validLayouts.includes(parsed.layout) ? parsed.layout : target.layout;
       if (patch.layout === "table" && !patch.tableData) patch.layout = "compare";
+      if (parsed.lead !== undefined || parsed.subtitle !== undefined) {
+        patch.subtitle = cleanCardText(parsed.lead || parsed.subtitle || "");
+      }
       if (Array.isArray(parsed.bullets)) {
-        patch.bullets = parsed.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 5);
+        patch.bullets = parsed.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 4);
       }
     }
     return { ok: true, patch };

@@ -9174,6 +9174,75 @@ html[data-theme-mode="dark"] .ch-floating-home-btn {
   white-space: nowrap;
 }
 
+.ch-cr-thesis-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--ch-accent) 24%, var(--ch-border));
+  background: color-mix(in srgb, var(--ch-accent) 5%, var(--ch-card-base));
+}
+
+.ch-cr-thesis-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ch-text);
+}
+
+.ch-cr-thesis-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ch-accent) 14%, transparent);
+  color: var(--ch-accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.ch-cr-thesis-text {
+  font-weight: 600;
+}
+
+.ch-cr-thesis-plan {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ch-cr-plan-chip {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--ch-border);
+  background: var(--ch-card-base);
+  color: var(--ch-text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.ch-cr-plan-chip:hover {
+  border-color: var(--ch-accent);
+  color: var(--ch-accent);
+}
+
+.ch-cr-plan-chip.is-active {
+  border-color: var(--ch-accent);
+  background: var(--ch-accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.ch-cr-lead-inp {
+  margin-top: 6px;
+  height: 30px !important;
+  font-size: 12px !important;
+}
+
 .ch-cr-ce-acts {
   display: inline-flex;
   align-items: center;
