@@ -8,6 +8,64 @@ import { createMaterialsForCategory, autoTickMaterialsFromText } from "./grant-c
 import { detectReimburseInfo, normalizeReimburseStatus } from "./accounting-engine.js";
 import { parseMarkdownToXhsDeck, cleanSiYuanMarkdown } from "./creator-engine.js";
 
+export const XHS_REWRITE_ANGLES = [
+  {
+    key: "faithful",
+    label: "忠实原文",
+    desc: "严格按原文逻辑主线与核心干货提炼，保留真实数据/机制/表格，剔除废话不瞎编",
+    instruction:
+      "忠实还原原文核心论点与逻辑主线：按原文实质小节分页，完整保留关键机制、模块名、真实数字与表格对比；严禁写成泛泛鸡汤，严禁编造原文没有的内容。",
+  },
+  {
+    key: "howto",
+    label: "实操避坑",
+    desc: "聚焦痛点 → 具体操作步骤 → 常见坑与检查清单，适合工具/方法类文章",
+    instruction:
+      "以「读者照着就能做」为导向，重点提炼：核心解决什么痛点 → 关键步骤/用法/模块分工 → 最容易踩的坑与检查清单；优先使用 steps 和 compare 版式。",
+  },
+  {
+    key: "compare",
+    label: "表格对比",
+    desc: "重点梳理维度对照、指标数据与方案差异，优先产出高清表格卡",
+    instruction:
+      "重点提炼文章里的核心对比维度、多模块分工、方案优劣或实验数据；至少 1–2 页主动采用 layout:\"table\" 并给出结构清晰的 tableData（headers + rows），让读者一眼看懂差异。",
+  },
+  {
+    key: "insight",
+    label: "观点金句",
+    desc: "强化反直觉钩子与深层因果洞见，提炼高信息密度观点卡",
+    instruction:
+      "强化认知反差与深层机制洞见：封面与前两页直接抛出反直觉结论或核心矛盾，中段用证据/案例展开拆解，适度搭配 quote 与 dark 重点卡。",
+  },
+];
+
+function extractMarkdownOutline(cleanMd = "") {
+  const lines = String(cleanMd || "").split("\n");
+  const headings = [];
+  let tableCount = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i].trim();
+    if (/^#{1,3}\s+/.test(l)) {
+      headings.push(l.replace(/^#{1,3}\s+/, "").replace(/[*`]/g, "").trim());
+    } else if (/^\|.+\|$/.test(l) && i + 1 < lines.length && /^\|[\s:|-]+\|$/.test(lines[i + 1].trim())) {
+      tableCount++;
+    }
+  }
+  const parts = [];
+  if (headings.length) parts.push(`原文一级/二级小标题顺序：\n${headings.slice(0, 14).map((h, i) => `${i + 1}. ${h}`).join("\n")}`);
+  if (tableCount > 0) parts.push(`原文包含 ${tableCount} 个 Markdown 表格，适合提炼为 table 卡片。`);
+  return parts.join("\n");
+}
+
+function cleanCardText(s = "") {
+  return String(s || "")
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^>\s*/, "")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .trim();
+}
+
 export const AI_PROVIDER_PRESETS = [
   {
     key: "deepseek",
@@ -942,65 +1000,112 @@ export class AIEngine {
   }
 
   /* 8. Adapt Academic / Teaching SiYuan Note into Xiaohongshu Swipe Cards + Caption + Hashtags */
-  async adaptForXiaohongshu(docTitle, rawMarkdown) {
+  async adaptForXiaohongshu(docTitle, rawMarkdown, { angle = "faithful", focusNote = "" } = {}) {
     const clean = cleanSiYuanMarkdown(rawMarkdown || "");
     const creator = this.store.state.creator || {};
     const authorName = creator.authorName || "创作者";
-    const authorBio = creator.authorBio || "教学 · 科研 · AI 效率方法论";
+    const authorBio = creator.authorBio || "教学 · 科研 · AI 效率实践";
+    const angleObj = XHS_REWRITE_ANGLES.find((a) => a.key === angle) || XHS_REWRITE_ANGLES[0];
+    const userFocus = String(focusNote || "").trim();
+    let fallbackReason = "";
 
     if (this.isConfigured() && clean.length >= 20) {
-      const sys = `你是高校学者与知识博主的内容编辑（风格：专业、清晰、不油腻、有干货）。
-请把用户的思源笔记改写为一套适合小红书 3:4 滑动贴图的卡片内容与配文，严格输出纯 JSON：
+      const outline = extractMarkdownOutline(clean);
+      const bodyBudget = clean.slice(0, 14000);
+      const sys = `你是资深学术与科技专栏编辑，擅长把长文章高保真地提炼为小红书 / 公众号贴图号 3:4 滑动图文卡片。
+【核心原则（必须严格遵守）】
+1. **先抓真主线再分页**：先通读全文与目录骨架，找出文章最核心的 4–7 个实质信息点（痛点/机制/架构/对比/实操/结论），**每页只讲透 1 个独立主题**，绝不把两个不相关章节硬塞同一页。
+2. **严禁垃圾信息占页**：自动剔除开场客套、公众号结尾求关注/求在看/评论区互动话术、以及孤立 URL 堆砌。如果原文包含论文/代码/项目链接，请浓缩进尾页或最后一页的 takeaway，**绝不要为链接和求关注单独做一页**。
+3. **高保真零废话**：所有标题和要点必须锚定原文的具体名称、机制、数字、步骤或反常识判断；严禁编造原文未提及的数据，严禁出现空洞模板句（如「干货满满」「一篇值得收藏的实战笔记」），输出文本严禁包含 #、##、**、> 等原始 Markdown 符号。
+4. **善用表格卡**：当原文包含多方案对比、模块清单、指标数据或参数对照时，主动把该页设为 layout: "table" 并填写 tableData（2-4 列、2-6 行，表头简短、单元格凝练）。
+5. **当前提炼视角（${angleObj.label}）**：${angleObj.instruction}
+${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：${userFocus}` : ""}
+
+请严格输出纯 JSON（不要额外解释）：
 {
-  "coverTitle": "12-20字高点击封面主标题，用【】包住1个最吸睛关键词",
-  "coverSubtitle": "10-22字一行副标题",
+  "coverTitle": "12-22字精准封面主标题，用【】包住1个最关键的实体/概念词",
+  "coverSubtitle": "14-28字一句高信息量副标题，点出文章最核心的价值或解决的痛点",
+  "coverHighlights": ["16-30字具体看点1（来自原文真干货）", "16-30字具体看点2（来自原文真干货）"],
   "pages": [
     {
       "badge": "PART 01",
-      "heading": "本页小标题（6-14字）",
-      "layout": "steps|points|dark|quote|compare",
-      "bullets": ["每条20-48字的精炼干货，可用「短词：解释」格式"],
-      "takeaway": "可选的一句话总结提醒（15-35字）"
+      "heading": "本页核心小标题（6-16字，直击本页重点）",
+      "layout": "steps|points|dark|quote|compare|table",
+      "bullets": ["每条18-52字具体干货，推荐「核心词：具体说明」格式；table页可留空"],
+      "tableData": {"headers": ["维度", "核心内容"], "rows": [["模块A", "具体作用"]]},
+      "takeaway": "可选的一句话洞见/避坑提醒或项目资源（15-38字）"
     }
   ],
-  "outroQuote": "15-32字收尾金句",
-  "xhsCaption": "120-260字小红书发布配文，自然分段、克制使用Emoji",
+  "outroQuote": "14-32字紧扣本文核心主题的收尾金句（不要泛泛鸡汤）",
+  "outroResource": "可选：若原文有开源仓库/论文/工具地址，在此精炼标注，否则留空",
+  "xhsCaption": "120-260字发布配文，自然分段、忠实概括原文亮点、克制使用 Emoji",
   "hashtags": ["#标签1", "#标签2", "#标签3", "#标签4", "#标签5", "#标签6"]
 }
-要求：pages 数量 3-6 页，相邻页 layout 尽量交替变化，不要空话套话。`;
-      const raw = await this.callLLM(sys, `标题：${docTitle || "未命名"}\n\n正文：\n${clean.slice(0, 4200)}`);
+要求：pages 数量按文章信息量控制在 4–7 页，相邻页 layout 尽量交替，bullets 每页 3–4 条为佳。`;
+
+      const userPrompt = [
+        `文章标题：${docTitle || "未命名"}`,
+        outline ? `\n${outline}` : "",
+        userFocus ? `\n用户重点要求：${userFocus}` : "",
+        `\n文章完整正文：\n${bodyBudget}`,
+      ].filter(Boolean).join("\n");
+
+      const raw = await this.callLLM(sys, userPrompt, { timeoutMs: 90000, temperature: 0.2 });
       const parsed = safeParseJson(raw);
       if (parsed && Array.isArray(parsed.pages) && parsed.pages.length) {
+        const coverBullets = Array.isArray(parsed.coverHighlights)
+          ? parsed.coverHighlights.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 2)
+          : [];
+        const validLayouts = ["points", "steps", "dark", "quote", "compare", "table"];
         const cards = [
           {
             id: "card-cover",
             type: "cover",
             layout: "cover",
             badge: "笔记卡片",
-            heading: parsed.coverTitle || docTitle || "干货拆解",
-            subtitle: parsed.coverSubtitle || "一篇可直接照着做的实战笔记",
-            bullets: [],
-            takeaway: "",
+            heading: cleanCardText(parsed.coverTitle || docTitle || "核心拆解"),
+            subtitle: cleanCardText(parsed.coverSubtitle || ""),
+            bullets: coverBullets,
+            takeaway: coverBullets.join(" · "),
           },
-          ...parsed.pages.slice(0, 15).map((p, idx) => ({
-            id: `card-${idx + 1}`,
-            type: "content",
-            layout: ["points", "steps", "dark", "quote", "compare"].includes(p.layout) ? p.layout : "points",
-            badge: p.badge || `PART ${String(idx + 1).padStart(2, "0")}`,
-            heading: p.heading || `核心要点 ${idx + 1}`,
-            subtitle: "",
-            bullets: Array.isArray(p.bullets) ? p.bullets.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 5) : [],
-            takeaway: String(p.takeaway || "").trim(),
-          })),
+          ...parsed.pages.slice(0, 15).map((p, idx) => {
+            const rawTable = p?.tableData;
+            const hasTable =
+              rawTable &&
+              Array.isArray(rawTable.headers) &&
+              rawTable.headers.length >= 2 &&
+              Array.isArray(rawTable.rows) &&
+              rawTable.rows.length >= 1;
+            const tableData = hasTable
+              ? {
+                  headers: rawTable.headers.slice(0, 4).map((h) => cleanCardText(h)),
+                  rows: rawTable.rows.slice(0, 6).map((r) => (Array.isArray(r) ? r.slice(0, 4).map((c) => cleanCardText(c)) : [cleanCardText(r)])),
+                }
+              : null;
+            let layout = validLayouts.includes(p.layout) ? p.layout : "points";
+            if (layout === "table" && !tableData) layout = "compare";
+            if (tableData && (!Array.isArray(p.bullets) || !p.bullets.length)) layout = "table";
+            return {
+              id: `card-${idx + 1}`,
+              type: "content",
+              layout,
+              badge: cleanCardText(p.badge || `PART ${String(idx + 1).padStart(2, "0")}`),
+              heading: cleanCardText(p.heading || `核心要点 ${idx + 1}`),
+              subtitle: "",
+              bullets: Array.isArray(p.bullets) ? p.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 5) : [],
+              tableData,
+              takeaway: cleanCardText(p.takeaway || ""),
+            };
+          }),
           {
             id: "card-outro",
             type: "outro",
             layout: "outro",
-            badge: "总结与关注",
-            heading: parsed.outroQuote || "把每一次思考与实践沉淀下来，复利会替你说话。",
+            badge: "总结与延伸",
+            heading: cleanCardText(parsed.outroQuote || "把关键机制吃透，才能把工具真正用出复利。"),
             subtitle: `关注 ${authorName} · ${authorBio}`,
             bullets: [],
-            takeaway: "觉得有帮助欢迎点赞收藏，评论区聊聊你的做法",
+            takeaway: cleanCardText(parsed.outroResource || "觉得有启发欢迎收藏备用，评论区交流你的实践经验"),
           },
         ];
         const hashtags = Array.isArray(parsed.hashtags) && parsed.hashtags.length ? parsed.hashtags : ["#知识分享", "#思源笔记", "#干货"];
@@ -1009,20 +1114,93 @@ export class AIEngine {
           : `${parsed.coverTitle || docTitle}\n\n${hashtags.join(" ")}`;
         return {
           source: "ai",
+          angle: angleObj.key,
           deck: {
             title: String(parsed.coverTitle || docTitle || "").replace(/[【】]/g, ""),
-            coverSubtitle: parsed.coverSubtitle || "",
+            coverSubtitle: cleanCardText(parsed.coverSubtitle || ""),
             cards,
             xhsCaption: caption,
             hashtags,
           },
         };
       }
+      fallbackReason = this._lastError || "AI 返回内容未解析为有效卡片 JSON";
     }
 
     // Smart local editorial adaptation fallback
     const deck = parseMarkdownToXhsDeck(docTitle, clean, { authorName, authorBio });
-    return { source: "local", deck };
+    return { source: "local", deck, fallbackReason };
+  }
+
+  /* 8.5 Rewrite / Refine a SINGLE Xiaohongshu card against the full article (non-destructive!) */
+  async rewriteSingleXhsCard({ docTitle = "", rawMarkdown = "", cards = [], cardIndex = 0, instruction = "" } = {}) {
+    if (!this.isConfigured()) {
+      return { ok: false, message: "请先在「AI 配置」填写 API Key 与模型后再使用单页 AI 重写" };
+    }
+    const target = cards[cardIndex];
+    if (!target) return { ok: false, message: "未选中有效卡片" };
+    const clean = cleanSiYuanMarkdown(rawMarkdown || "").slice(0, 10000);
+    const siblings = cards
+      .map((c, i) => `P${i + 1}(${c.type === "cover" ? "封面" : c.type === "outro" ? "尾页" : c.layout}): ${c.heading || ""}`)
+      .join("\n");
+
+    const sys = `你是资深知识博主内容编辑。现在只精修这一套小红书贴图中的【第 ${cardIndex + 1} 页】，不要改动其他页，也不要与其他页内容重复。
+请结合文章完整原文与用户要求，输出这一页修订后的纯 JSON：
+{
+  "heading": "修订后的本页标题（封面可用【】高亮1个关键词）",
+  "subtitle": "封面副标题（非封面可留空）",
+  "layout": "steps|points|dark|quote|compare|table（封面保持cover，尾页保持outro）",
+  "bullets": ["2-4条紧扣原文核心干货的要点（封面填2条具体看点；table页可留空）"],
+  "tableData": {"headers": ["列1", "列2"], "rows": [["行1", "说明"]]},
+  "takeaway": "一句话关键提醒或洞见（可选）"
+}
+严禁出现原始 Markdown 符号（#、**、>），内容必须忠实于原文。`;
+
+    const userPrompt = [
+      `文章标题：${docTitle}`,
+      `\n整套卡片目录（避免与其他页重复）：\n${siblings}`,
+      `\n当前第 ${cardIndex + 1} 页原内容：\n${JSON.stringify({ type: target.type, layout: target.layout, heading: target.heading, subtitle: target.subtitle, bullets: target.bullets, tableData: target.tableData, takeaway: target.takeaway })}`,
+      instruction ? `\n用户对本页的具体修改要求：${instruction}` : "\n请重新抓准这一页最核心、最有信息量的原文干货，去掉废话并提升可读性。",
+      `\n文章原文：\n${clean}`,
+    ].join("\n");
+
+    const raw = await this.callLLM(sys, userPrompt, { timeoutMs: 45000, temperature: 0.25 });
+    const parsed = safeParseJson(raw);
+    if (!parsed || typeof parsed !== "object") {
+      return { ok: false, message: `单页重写失败：${this._lastError || "未解析出有效内容"}` };
+    }
+
+    const patch = {
+      heading: cleanCardText(parsed.heading || target.heading),
+      takeaway: cleanCardText(parsed.takeaway !== undefined ? parsed.takeaway : target.takeaway),
+    };
+    if (target.type === "cover") {
+      patch.subtitle = cleanCardText(parsed.subtitle || target.subtitle);
+      if (Array.isArray(parsed.bullets) && parsed.bullets.length) {
+        patch.bullets = parsed.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 2);
+      }
+    } else if (target.type === "content") {
+      const validLayouts = ["points", "steps", "dark", "quote", "compare", "table"];
+      const rawTable = parsed.tableData;
+      const hasTable =
+        rawTable &&
+        Array.isArray(rawTable.headers) &&
+        rawTable.headers.length >= 2 &&
+        Array.isArray(rawTable.rows) &&
+        rawTable.rows.length >= 1;
+      patch.tableData = hasTable
+        ? {
+            headers: rawTable.headers.slice(0, 4).map((h) => cleanCardText(h)),
+            rows: rawTable.rows.slice(0, 6).map((r) => (Array.isArray(r) ? r.slice(0, 4).map((c) => cleanCardText(c)) : [cleanCardText(r)])),
+          }
+        : target.tableData || null;
+      patch.layout = validLayouts.includes(parsed.layout) ? parsed.layout : target.layout;
+      if (patch.layout === "table" && !patch.tableData) patch.layout = "compare";
+      if (Array.isArray(parsed.bullets)) {
+        patch.bullets = parsed.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 5);
+      }
+    }
+    return { ok: true, patch };
   }
 
   /* 9. Deep Paper Reading Studio (Combines paper-reading-companion + kelip-paper-reading + cns-figure-gallery!)

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.6.4
+
+- **Notebook Rename & Safe Delete (`重命名 / 删除本子`)**: Rename notebooks directly inside `重命名 / 封面` and delete unwanted notebooks cleanly from `我的本子` (1-click confirm for empty notebooks, typed-name confirmation guard for non-empty notebooks).
+- **Sharper AI Card Rewriting in Creator Studio (`AI 改写贴图`)**:
+  - Expanded full-article reading window (`4,200 → 14,000` chars) with automatic H1–H3 outline & table map extraction and `90s` timeout for deep reasoning models (`MiniMax-M4`, `deepseek-reasoner`, etc.).
+  - Added 4 focus angles (`忠实原文` / `实操避坑` / `表格对比` / `观点金句`) + optional custom focus instruction bar (`按重点改写`) + per-slide **`✨ AI 重写此页`** (refine one slide without overwriting others).
+  - Enabled native AI `table` card generation (`tableData`), real article cover highlights (replacing generic filler text), automatic filtering of WeChat CTA fluff & bare link-only slides, and transparent error reporting if AI fallback occurs.
+
 ## 2.6.3
 
 - Fix `✨ 测试 AI 连接` button staying stuck on `"测试中..."` (captured `e.currentTarget` before `await` + `try/finally` reset, also hardened document delete confirmation button).

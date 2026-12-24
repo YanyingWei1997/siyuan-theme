@@ -266,8 +266,16 @@ export class NotebookWorkspaceComponent {
           el("button", {
             className: "ch-gantt-btn",
             type: "button",
-            text: "定制封面",
+            title: "修改本子名称、书脊配色与用途备注",
+            text: "重命名 / 封面",
             onClick: () => actions.openNotebookCustomizeModal(activeNb),
+          }),
+          el("button", {
+            className: "ch-gantt-btn is-danger-ghost",
+            type: "button",
+            title: docs.length === 0 ? "删除当前空白笔记本" : `删除当前笔记本（含 ${docs.length} 篇文档，需输入名称二次确认）`,
+            text: "删除本子",
+            onClick: () => actions.confirmDeleteNotebook(activeNb, docs.length),
           }),
           el("button", {
             className: "ch-gantt-btn",

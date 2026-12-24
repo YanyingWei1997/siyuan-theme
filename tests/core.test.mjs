@@ -1011,3 +1011,51 @@ test("Personal accounting reimbursement marking, invoice tracking & bidirectiona
   assert.equal(eSelf.reimburseStatus, "none");
   assert.equal(eNoInv.invoiceReady, false);
 });
+
+test("Creator Studio deck parser filters WeChat CTA fluff, bare URL slides, stray ## markers & populates real cover highlights", () => {
+  assert.ok(Array.isArray(runtime.XHS_REWRITE_ANGLES) && runtime.XHS_REWRITE_ANGLES.length === 4);
+  const sample = [
+    "# 开源 LaTeX 论文润色工具拆解",
+    "",
+    "## 一、解决改完没验的痛点",
+    "- 编译报错自动定位日志",
+    "- 自动核查匿名与页数限制",
+    "",
+    "---",
+    "",
+    "## 二、核心工作流对比",
+    "| 阶段 | 传统方式 | 自动化 Skills |",
+    "| --- | --- | --- |",
+    "| 编译 | 手动翻日志 | 自动定位并修复 |",
+    "| 投稿 | 肉眼查匿名 | 自动扫描作者泄露 |",
+    "",
+    "---",
+    "",
+    "论文 https://arxiv.org/abs/0000.00000",
+    "代码 https://github.com/example/demo",
+    "如果这篇对你有用，欢迎点个「在看」，也转给正在赶稿的朋友。",
+  ].join("\n");
+
+  const deck = runtime.parseMarkdownToXhsDeck("开源 LaTeX 论文润色工具拆解", sample);
+  const cover = deck.cards[0];
+  assert.ok(cover.bullets.length >= 1, "Cover should carry real extracted highlights");
+  const contentCards = deck.cards.filter((c) => c.type === "content");
+  // Should NOT create a wasted slide containing only links + WeChat CTA fluff
+  assert.equal(contentCards.length, 2);
+  assert.equal(contentCards[1].layout, "table");
+  assert.equal(contentCards.some((c) => (c.bullets || []).some((b) => b.includes("在看") || b.startsWith("## "))), false);
+  const outro = deck.cards[deck.cards.length - 1];
+  assert.ok(outro.takeaway.includes("arxiv.org"), "Trailing resource links should merge neatly into outro");
+});
+
+test("SiYuanBridge creates, renames, and safely removes notebooks", async () => {
+  const bridge = new runtime.SiYuanBridge(null, null);
+  const created = await bridge.createNotebook("临时测试本子", { reuseExisting: false });
+  assert.ok(created && created.id);
+  const renamed = await bridge.renameNotebook(created.id, "已重命名本子");
+  assert.equal(renamed, true);
+  assert.equal((await bridge.lsNotebooks()).some((n) => n.id === created.id && n.name === "已重命名本子"), true);
+  const removed = await bridge.removeNotebook(created.id);
+  assert.equal(removed, true);
+  assert.equal((await bridge.lsNotebooks()).some((n) => n.id === created.id), false);
+});

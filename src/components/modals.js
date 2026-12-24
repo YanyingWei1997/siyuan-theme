@@ -1348,6 +1348,7 @@ export class ModalManager {
     const curPal = resolveNotebookPalette(nb, customMeta, 0);
 
     const draft = {
+      name: nb.name || "",
       palette: cur.palette || curPal.key,
       subtitle: cur.subtitle || "",
       pinned: Boolean(cur.pinned),
@@ -1356,6 +1357,17 @@ export class ModalManager {
 
     const paint = (body) => {
       body.innerHTML = "";
+      body.appendChild(
+        el("div", { className: "ch-field" }, [
+          el("label", { text: "笔记本名称（修改后将同步重命名思源原生笔记本）" }),
+          el("input", {
+            className: "ch-input",
+            type: "text",
+            value: draft.name,
+            onInput: (e) => { draft.name = e.target.value; },
+          }),
+        ])
+      );
       body.appendChild(
         el("div", { className: "ch-field" }, [
           el("label", { text: "选择书脊与封面配色（Kami 莫兰迪纸感色板）" }),
@@ -1402,19 +1414,135 @@ export class ModalManager {
       width: 480,
       bodyBuilder: paint,
       footerBuilder: (foot) => {
+        foot.appendChild(
+          el("button", {
+            className: "ch-btn is-danger is-left",
+            type: "button",
+            text: "删除此本子",
+            onClick: () => {
+              this.close();
+              this.ctx.actions.confirmDeleteNotebook(nb);
+            },
+          })
+        );
         foot.appendChild(el("button", { className: "ch-btn", type: "button", text: "取消", onClick: () => this.close() }));
         foot.appendChild(
           el("button", {
             className: "ch-btn is-primary",
             type: "button",
-            text: "保存封面设置",
-            onClick: () => {
-              store.updateNotebookMeta(nb.id, draft);
-              bridge.notify(`已更新「${nb.name}」书架样式`);
+            text: "保存设置",
+            onClick: async () => {
+              const nextName = draft.name.trim();
+              if (nextName && nextName !== nb.name) {
+                const ok = await bridge.renameNotebook(nb.id, nextName);
+                if (!ok) return;
+              }
+              store.updateNotebookMeta(nb.id, {
+                palette: draft.palette,
+                subtitle: draft.subtitle,
+                pinned: draft.pinned,
+                hidden: draft.hidden,
+              });
               this.close();
+              await this.ctx.actions.refreshSiYuanData();
+              bridge.notify(`已更新「${nextName || nb.name}」设置 ✓`);
             },
           })
         );
+      },
+    });
+  }
+
+  /* 8.65 Safe Delete Notebook Confirmation Modal (1-click for empty notebooks; name-typed guard for non-empty!) */
+  openDeleteNotebookConfirmModal(nb, { docCount = 0, onDeleted = null } = {}) {
+    const { store, bridge } = this.ctx;
+    if (!nb?.id) return;
+    const isEmpty = !(Number(docCount) > 0);
+    let typedName = "";
+    let deleting = false;
+    let confirmBtn;
+
+    const updateBtnState = () => {
+      if (!confirmBtn) return;
+      confirmBtn.disabled = deleting || (!isEmpty && typedName.trim() !== String(nb.name || "").trim());
+    };
+
+    this.open({
+      title: isEmpty ? "删除空白笔记本" : "确认删除笔记本（含文档）",
+      width: 460,
+      bodyBuilder: (body) => {
+        body.appendChild(
+          el("div", { className: "ch-danger-confirm-box" }, [
+            el("p", {
+              className: "ch-danger-confirm-title",
+              text: isEmpty
+                ? `确定删除空白笔记本「${nb.name}」吗？`
+                : `警告：笔记本「${nb.name}」内仍有 ${docCount} 篇文档！`,
+            }),
+            el("p", {
+              className: "ch-danger-confirm-sub",
+              text: isEmpty
+                ? "该本子目前包含 0 篇文档，将直接从思源工作空间中移除，不影响其他笔记本。"
+                : "删除笔记本会将其下所有文档一并移出思源（可在思源数据历史/回收站找回，但请务必先确认）。为防误删，请在下方输入完整本子名称后确认。",
+            }),
+          ])
+        );
+        if (!isEmpty) {
+          body.appendChild(
+            el("div", { className: "ch-field", style: { marginTop: "10px" } }, [
+              el("label", { text: `请输入「${nb.name}」以解锁删除` }),
+              el("input", {
+                className: "ch-input",
+                type: "text",
+                placeholder: nb.name,
+                value: typedName,
+                onInput: (e) => {
+                  typedName = e.target.value;
+                  updateBtnState();
+                },
+              }),
+            ])
+          );
+        }
+      },
+      footerBuilder: (foot) => {
+        foot.appendChild(el("button", { className: "ch-btn", type: "button", text: "取消", onClick: () => this.close() }));
+        confirmBtn = el("button", {
+          className: "ch-btn is-danger",
+          type: "button",
+          disabled: !isEmpty,
+          text: isEmpty ? "确认删除本子" : "输入本子名后删除",
+          onClick: async (e) => {
+            if (deleting) return;
+            if (!isEmpty && typedName.trim() !== String(nb.name || "").trim()) return;
+            const btn = e.currentTarget;
+            deleting = true;
+            btn.disabled = true;
+            btn.textContent = "删除中...";
+            try {
+              const ok = await bridge.removeNotebook(nb.id);
+              if (ok) {
+                store.mutate((s) => {
+                  if (s.settings.notebookShelf?.customMeta?.[nb.id]) {
+                    delete s.settings.notebookShelf.customMeta[nb.id];
+                  }
+                  if (s.settings.defaultNewDocNotebookId === nb.id) s.settings.defaultNewDocNotebookId = "";
+                  if (s.settings.dailyNoteNotebookId === nb.id) s.settings.dailyNoteNotebookId = "";
+                  if (s.settings.literatureNotebookId === nb.id) s.settings.literatureNotebookId = "";
+                }, "settings");
+                this.close();
+                if (onDeleted) await onDeleted();
+                bridge.notify(`已删除笔记本「${nb.name}」✓`);
+              } else {
+                btn.textContent = isEmpty ? "确认删除本子" : "输入本子名后删除";
+              }
+            } finally {
+              deleting = false;
+              updateBtnState();
+            }
+          },
+        });
+        foot.appendChild(confirmBtn);
       },
     });
   }

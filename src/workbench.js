@@ -128,6 +128,27 @@ export class CarrotHomeWorkbench {
       openNotebookModal: (nb, opts) => self.ctx.actions.openNotebookWorkspace(nb, opts),
       openNotebookCustomizeModal: (nb) => self.modals.openNotebookCustomizeModal(nb),
       openNewNotebookModal: () => self.modals.openNewNotebookModal(),
+      confirmDeleteNotebook: (nb, docCount = null) => {
+        const overviewItem = (self.notebooksOverview || []).find((n) => n.id === nb?.id);
+        const cachedDocs = self.notebookWsComp.docsCache.get(nb?.id);
+        const resolvedCount =
+          docCount !== null && docCount !== undefined
+            ? Number(docCount)
+            : Array.isArray(cachedDocs)
+              ? cachedDocs.length
+              : Number(overviewItem?.docCount || 0);
+        self.modals.openDeleteNotebookConfirmModal(nb, {
+          docCount: resolvedCount,
+          onDeleted: async () => {
+            self.notebookWsComp.invalidateCache(nb?.id || "");
+            if (self.notebookWsComp.activeNotebookId === nb?.id) {
+              self.notebookWsComp.activeNotebookId = "";
+              self.notebookWsComp.currentHpath = "";
+            }
+            await self.refreshSiYuanData();
+          },
+        });
+      },
       openNewDocModal: (title, notebookId, subDir) => self.modals.openNewDocModal(title, notebookId, subDir),
       openSceneTemplateModal: (tplKey) => self.modals.openSceneTemplateModal(tplKey),
       openMilestoneModal: (ms) => self.modals.openMilestoneModal(ms),

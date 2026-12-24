@@ -1253,6 +1253,41 @@ class SiYuanBridge {
     return null;
   }
 
+  async renameNotebook(notebookId, newName) {
+    const cleanName = String(newName || "").trim();
+    if (!notebookId || !cleanName) return false;
+    if (!this.isSiYuan) {
+      const nb = this.mock.notebooks.find((n) => n.id === notebookId);
+      if (nb) nb.name = cleanName;
+      this._notebooksCache = null;
+      return true;
+    }
+    const res = await this.post("/api/notebook/renameNotebook", { notebook: notebookId, name: cleanName });
+    if (res?.code === 0) {
+      this._notebooksCache = null;
+      return true;
+    }
+    this.notify(`重命名笔记本失败：${res?.msg || "未知错误"}`, true);
+    return false;
+  }
+
+  async removeNotebook(notebookId) {
+    if (!notebookId) return false;
+    if (!this.isSiYuan) {
+      this.mock.notebooks = this.mock.notebooks.filter((n) => n.id !== notebookId);
+      this.mock.docs = this.mock.docs.filter((d) => d.box !== notebookId);
+      this._notebooksCache = null;
+      return true;
+    }
+    const res = await this.post("/api/notebook/removeNotebook", { notebook: notebookId });
+    if (res?.code === 0) {
+      this._notebooksCache = null;
+      return true;
+    }
+    this.notify(`删除笔记本失败：${res?.msg || "未知错误"}`, true);
+    return false;
+  }
+
   async moveDocsToTarget(docs = [], { toNotebookId = "", toParentDocId = "", toPath = "/" } = {}) {
     const validDocs = (docs || []).filter((d) => d && d.id && d.id !== toParentDocId);
     if (!validDocs.length || (!toNotebookId && !toParentDocId)) {
@@ -5313,6 +5348,20 @@ function parseTableAt(lines, startIdx) {
   }
   return { tableData: { headers, rows }, nextIdx: idx };
 }
+
+function isWeChatCtaFluff(text = "") {
+  const s = String(text || "").trim();
+  if (!s) return true;
+  return /^(?:如果这篇对你有用|觉得有帮助|欢迎点个.?在看|点个.?在看|点赞|关注我|评论区说说|评论区聊聊|转发给|一键三连|往期推荐|点击阅读原文)/.test(s) ||
+    (/(?:在看|点赞|转发|收藏|关注)/.test(s) && /评论区|朋友|下期|欢迎/.test(s) && s.length < 90);
+}
+
+function isBareResourceChunk(chunk) {
+  if (!chunk || chunk.tableData) return false;
+  const items = chunk.bullets || [];
+  if (!items.length || items.length > 3) return false;
+  return items.every((b) => /https?:\/\/|github\.com|arxiv\.org/i.test(b) || isWeChatCtaFluff(b));
+}
 function parseMarkdownToXhsDeck(docTitle = "", rawMarkdown = "", { authorName = "创作者", authorBio = "教学 · 科研 · AI 效率方法论" } = {}) {
   const md = cleanSiYuanMarkdown(rawMarkdown);
   const lines = md.split("\n");
@@ -5463,20 +5512,39 @@ function parseMarkdownToXhsDeck(docTitle = "", rawMarkdown = "", { authorName = 
     flush();
   }
 
+  // Filter trailing WeChat CTA fluff & merge standalone resource-link chunks into previous card takeaway / outro
+  let trailingResourceNote = "";
+  const cleanedChunks = [];
+  for (const ch of rawChunks) {
+    const cleanBullets = (ch.bullets || []).filter((b) => !isWeChatCtaFluff(b));
+    const cleanQuote = isWeChatCtaFluff(ch.quoteText) ? "" : (ch.quoteText || "");
+    const nextCh = { ...ch, bullets: cleanBullets, quoteText: cleanQuote };
+    if (!nextCh.tableData && !nextCh.bullets.length && !nextCh.quoteText) continue;
+    if (isBareResourceChunk(nextCh) && cleanedChunks.length > 0) {
+      trailingResourceNote = nextCh.bullets.join(" ｜ ").slice(0, 90);
+      continue;
+    }
+    cleanedChunks.push(nextCh);
+  }
+
   // Enforce Xiaohongshu card budget (1 cover + up to 15 content + 1 outro <= 18)
-  const contentChunks = rawChunks.slice(0, 15);
+  const contentChunks = (cleanedChunks.length ? cleanedChunks : rawChunks).slice(0, 15);
   if (!contentChunks.length) {
     contentChunks.push({
       heading: "核心要点提炼",
       bullets: ["在左侧选择思源笔记或粘贴正文，即可自动拆分生成 1080×1440 小红书贴图卡片。"],
-      quoteText: "支持手动输入 --- 分页，或点「AI 一键改写」生成高点击标题与干货页。",
+      quoteText: "支持手动输入 --- 分页，或点「AI 改写贴图」按重点自动提炼。",
     });
   }
 
   // Pick subtitle from first quote or first bullet (cleanly trimmed at natural clause)
-  const firstPreview = contentChunks[0]?.quoteText || contentChunks[0]?.bullets?.[0] || "一篇能直接照着做的实战拆解";
+  const firstPreview = contentChunks[0]?.quoteText || contentChunks[0]?.bullets?.[0] || "核心要点与实操拆解";
   const coverSubtitle = firstPreview.length > 36 ? `${firstPreview.slice(0, 34).replace(/[，、：:]$/, "")}…` : firstPreview;
   const coverInfo = pickCoverHighlight(title);
+  const coverHighlights = contentChunks
+    .map((ch) => (ch.heading && !/^要点\s*\d+$/.test(ch.heading) ? ch.heading : ch.bullets?.[0] || ""))
+    .filter(Boolean)
+    .slice(0, 2);
 
   // Alternate editorial layouts so consecutive cards stay visually varied
   const layoutCycle = ["steps", "points", "dark", "compare", "quote"];
@@ -5488,8 +5556,8 @@ function parseMarkdownToXhsDeck(docTitle = "", rawMarkdown = "", { authorName = 
       badge: "笔记卡片",
       heading: coverInfo.main,
       subtitle: coverSubtitle,
-      bullets: [],
-      takeaway: "",
+      bullets: coverHighlights,
+      takeaway: coverHighlights.join(" · "),
     },
   ];
 
@@ -5514,7 +5582,7 @@ function parseMarkdownToXhsDeck(docTitle = "", rawMarkdown = "", { authorName = 
 
   const outroQuote =
     contentChunks[contentChunks.length - 1]?.quoteText ||
-    "把每一次研究与教学沉淀下来，复利会替你说话。";
+    "把每一次研究与实践沉淀下来，复利会替你说话。";
 
   cards.push({
     id: "card-outro",
@@ -5524,7 +5592,7 @@ function parseMarkdownToXhsDeck(docTitle = "", rawMarkdown = "", { authorName = 
     heading: outroQuote,
     subtitle: `关注 ${authorName} · ${authorBio}`,
     bullets: [],
-    takeaway: "觉得有帮助欢迎点赞收藏，评论区交流你的做法",
+    takeaway: trailingResourceNote || "觉得有帮助欢迎点赞收藏，评论区交流你的做法",
   });
 
   const hashtags = inferHashtags(title, md);
@@ -5778,11 +5846,14 @@ function renderEditorialMinimalCard(ctx, card, { theme, pageIndex, totalPages, a
       curY += 28;
     }
 
-    // Soft alternating cream / mist preview blocks (signature 404NotBoring cover card rhythm)
-    const previewItems = [
-      `拆解核心判断框架：把「${cleanTitle.slice(0, 18)}」落到可执行动作。`,
-      `共 ${totalPages} 页结构化卡片，含关键要点、对比表格与检查清单。`,
-    ];
+    // Soft alternating cream / mist preview blocks (prefer real article highlights over generic filler!)
+    const realHighlights = Array.isArray(card.bullets) ? card.bullets.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 2) : [];
+    const previewItems = realHighlights.length
+      ? realHighlights
+      : [
+          `拆解核心判断框架：把「${cleanTitle.slice(0, 18)}」落到可执行动作。`,
+          `共 ${totalPages} 页结构化卡片，含关键要点、对比表格与检查清单。`,
+        ];
     previewItems.forEach((txt, idx) => {
       if (curY > 1060) return;
       ctx.font = `500 33px ${fontSans}`;
@@ -6230,7 +6301,10 @@ function renderXhsCardCanvas(
 
       ctx.fillStyle = theme.bodyInk;
       ctx.font = `600 30px ${fontBody}`;
-      const previewTxt = `划开卡片，3 分钟拆解「${plainTitleFromBracketed(rawHeading).slice(0, 22)}」核心步骤与实操清单 →`;
+      const coverHl = Array.isArray(card.bullets) ? card.bullets.map((x) => String(x || "").trim()).filter(Boolean) : [];
+      const previewTxt = coverHl.length
+        ? coverHl.slice(0, 2).join("  ·  ")
+        : (card.takeaway || `划开卡片，完整拆解「${plainTitleFromBracketed(rawHeading).slice(0, 22)}」核心要点 →`);
       const pLines = wrapMixedText(ctx, previewTxt, W - padX * 2 - 68, 2);
       pLines.forEach((pl, pi) => ctx.fillText(pl, padX + 34, boxY + 102 + pi * 44));
     }
@@ -7962,6 +8036,63 @@ class ZoteroBridge {
 /* Dual-Mode AI Engine:
    1. Real LLM (OpenAI-compatible via SiYuan /api/network/forwardProxy — zero CORS!)
    2. Built-in Zero-Config Chinese Local NLP Fallback (works out of the box even before API key setup) */
+const XHS_REWRITE_ANGLES = [
+  {
+    key: "faithful",
+    label: "忠实原文",
+    desc: "严格按原文逻辑主线与核心干货提炼，保留真实数据/机制/表格，剔除废话不瞎编",
+    instruction:
+      "忠实还原原文核心论点与逻辑主线：按原文实质小节分页，完整保留关键机制、模块名、真实数字与表格对比；严禁写成泛泛鸡汤，严禁编造原文没有的内容。",
+  },
+  {
+    key: "howto",
+    label: "实操避坑",
+    desc: "聚焦痛点 → 具体操作步骤 → 常见坑与检查清单，适合工具/方法类文章",
+    instruction:
+      "以「读者照着就能做」为导向，重点提炼：核心解决什么痛点 → 关键步骤/用法/模块分工 → 最容易踩的坑与检查清单；优先使用 steps 和 compare 版式。",
+  },
+  {
+    key: "compare",
+    label: "表格对比",
+    desc: "重点梳理维度对照、指标数据与方案差异，优先产出高清表格卡",
+    instruction:
+      "重点提炼文章里的核心对比维度、多模块分工、方案优劣或实验数据；至少 1–2 页主动采用 layout:\"table\" 并给出结构清晰的 tableData（headers + rows），让读者一眼看懂差异。",
+  },
+  {
+    key: "insight",
+    label: "观点金句",
+    desc: "强化反直觉钩子与深层因果洞见，提炼高信息密度观点卡",
+    instruction:
+      "强化认知反差与深层机制洞见：封面与前两页直接抛出反直觉结论或核心矛盾，中段用证据/案例展开拆解，适度搭配 quote 与 dark 重点卡。",
+  },
+];
+
+function extractMarkdownOutline(cleanMd = "") {
+  const lines = String(cleanMd || "").split("\n");
+  const headings = [];
+  let tableCount = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i].trim();
+    if (/^#{1,3}\s+/.test(l)) {
+      headings.push(l.replace(/^#{1,3}\s+/, "").replace(/[*`]/g, "").trim());
+    } else if (/^\|.+\|$/.test(l) && i + 1 < lines.length && /^\|[\s:|-]+\|$/.test(lines[i + 1].trim())) {
+      tableCount++;
+    }
+  }
+  const parts = [];
+  if (headings.length) parts.push(`原文一级/二级小标题顺序：\n${headings.slice(0, 14).map((h, i) => `${i + 1}. ${h}`).join("\n")}`);
+  if (tableCount > 0) parts.push(`原文包含 ${tableCount} 个 Markdown 表格，适合提炼为 table 卡片。`);
+  return parts.join("\n");
+}
+
+function cleanCardText(s = "") {
+  return String(s || "")
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^>\s*/, "")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .trim();
+}
 const AI_PROVIDER_PRESETS = [
   {
     key: "deepseek",
@@ -8889,65 +9020,112 @@ class AIEngine {
   }
 
   /* 8. Adapt Academic / Teaching SiYuan Note into Xiaohongshu Swipe Cards + Caption + Hashtags */
-  async adaptForXiaohongshu(docTitle, rawMarkdown) {
+  async adaptForXiaohongshu(docTitle, rawMarkdown, { angle = "faithful", focusNote = "" } = {}) {
     const clean = cleanSiYuanMarkdown(rawMarkdown || "");
     const creator = this.store.state.creator || {};
     const authorName = creator.authorName || "创作者";
-    const authorBio = creator.authorBio || "教学 · 科研 · AI 效率方法论";
+    const authorBio = creator.authorBio || "教学 · 科研 · AI 效率实践";
+    const angleObj = XHS_REWRITE_ANGLES.find((a) => a.key === angle) || XHS_REWRITE_ANGLES[0];
+    const userFocus = String(focusNote || "").trim();
+    let fallbackReason = "";
 
     if (this.isConfigured() && clean.length >= 20) {
-      const sys = `你是高校学者与知识博主的内容编辑（风格：专业、清晰、不油腻、有干货）。
-请把用户的思源笔记改写为一套适合小红书 3:4 滑动贴图的卡片内容与配文，严格输出纯 JSON：
+      const outline = extractMarkdownOutline(clean);
+      const bodyBudget = clean.slice(0, 14000);
+      const sys = `你是资深学术与科技专栏编辑，擅长把长文章高保真地提炼为小红书 / 公众号贴图号 3:4 滑动图文卡片。
+【核心原则（必须严格遵守）】
+1. **先抓真主线再分页**：先通读全文与目录骨架，找出文章最核心的 4–7 个实质信息点（痛点/机制/架构/对比/实操/结论），**每页只讲透 1 个独立主题**，绝不把两个不相关章节硬塞同一页。
+2. **严禁垃圾信息占页**：自动剔除开场客套、公众号结尾求关注/求在看/评论区互动话术、以及孤立 URL 堆砌。如果原文包含论文/代码/项目链接，请浓缩进尾页或最后一页的 takeaway，**绝不要为链接和求关注单独做一页**。
+3. **高保真零废话**：所有标题和要点必须锚定原文的具体名称、机制、数字、步骤或反常识判断；严禁编造原文未提及的数据，严禁出现空洞模板句（如「干货满满」「一篇值得收藏的实战笔记」），输出文本严禁包含 #、##、**、> 等原始 Markdown 符号。
+4. **善用表格卡**：当原文包含多方案对比、模块清单、指标数据或参数对照时，主动把该页设为 layout: "table" 并填写 tableData（2-4 列、2-6 行，表头简短、单元格凝练）。
+5. **当前提炼视角（${angleObj.label}）**：${angleObj.instruction}
+${userFocus ? `6. **用户特别指定的重点方向（最高优先级）**：${userFocus}` : ""}
+
+请严格输出纯 JSON（不要额外解释）：
 {
-  "coverTitle": "12-20字高点击封面主标题，用【】包住1个最吸睛关键词",
-  "coverSubtitle": "10-22字一行副标题",
+  "coverTitle": "12-22字精准封面主标题，用【】包住1个最关键的实体/概念词",
+  "coverSubtitle": "14-28字一句高信息量副标题，点出文章最核心的价值或解决的痛点",
+  "coverHighlights": ["16-30字具体看点1（来自原文真干货）", "16-30字具体看点2（来自原文真干货）"],
   "pages": [
     {
       "badge": "PART 01",
-      "heading": "本页小标题（6-14字）",
-      "layout": "steps|points|dark|quote|compare",
-      "bullets": ["每条20-48字的精炼干货，可用「短词：解释」格式"],
-      "takeaway": "可选的一句话总结提醒（15-35字）"
+      "heading": "本页核心小标题（6-16字，直击本页重点）",
+      "layout": "steps|points|dark|quote|compare|table",
+      "bullets": ["每条18-52字具体干货，推荐「核心词：具体说明」格式；table页可留空"],
+      "tableData": {"headers": ["维度", "核心内容"], "rows": [["模块A", "具体作用"]]},
+      "takeaway": "可选的一句话洞见/避坑提醒或项目资源（15-38字）"
     }
   ],
-  "outroQuote": "15-32字收尾金句",
-  "xhsCaption": "120-260字小红书发布配文，自然分段、克制使用Emoji",
+  "outroQuote": "14-32字紧扣本文核心主题的收尾金句（不要泛泛鸡汤）",
+  "outroResource": "可选：若原文有开源仓库/论文/工具地址，在此精炼标注，否则留空",
+  "xhsCaption": "120-260字发布配文，自然分段、忠实概括原文亮点、克制使用 Emoji",
   "hashtags": ["#标签1", "#标签2", "#标签3", "#标签4", "#标签5", "#标签6"]
 }
-要求：pages 数量 3-6 页，相邻页 layout 尽量交替变化，不要空话套话。`;
-      const raw = await this.callLLM(sys, `标题：${docTitle || "未命名"}\n\n正文：\n${clean.slice(0, 4200)}`);
+要求：pages 数量按文章信息量控制在 4–7 页，相邻页 layout 尽量交替，bullets 每页 3–4 条为佳。`;
+
+      const userPrompt = [
+        `文章标题：${docTitle || "未命名"}`,
+        outline ? `\n${outline}` : "",
+        userFocus ? `\n用户重点要求：${userFocus}` : "",
+        `\n文章完整正文：\n${bodyBudget}`,
+      ].filter(Boolean).join("\n");
+
+      const raw = await this.callLLM(sys, userPrompt, { timeoutMs: 90000, temperature: 0.2 });
       const parsed = safeParseJson(raw);
       if (parsed && Array.isArray(parsed.pages) && parsed.pages.length) {
+        const coverBullets = Array.isArray(parsed.coverHighlights)
+          ? parsed.coverHighlights.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 2)
+          : [];
+        const validLayouts = ["points", "steps", "dark", "quote", "compare", "table"];
         const cards = [
           {
             id: "card-cover",
             type: "cover",
             layout: "cover",
             badge: "笔记卡片",
-            heading: parsed.coverTitle || docTitle || "干货拆解",
-            subtitle: parsed.coverSubtitle || "一篇可直接照着做的实战笔记",
-            bullets: [],
-            takeaway: "",
+            heading: cleanCardText(parsed.coverTitle || docTitle || "核心拆解"),
+            subtitle: cleanCardText(parsed.coverSubtitle || ""),
+            bullets: coverBullets,
+            takeaway: coverBullets.join(" · "),
           },
-          ...parsed.pages.slice(0, 15).map((p, idx) => ({
-            id: `card-${idx + 1}`,
-            type: "content",
-            layout: ["points", "steps", "dark", "quote", "compare"].includes(p.layout) ? p.layout : "points",
-            badge: p.badge || `PART ${String(idx + 1).padStart(2, "0")}`,
-            heading: p.heading || `核心要点 ${idx + 1}`,
-            subtitle: "",
-            bullets: Array.isArray(p.bullets) ? p.bullets.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 5) : [],
-            takeaway: String(p.takeaway || "").trim(),
-          })),
+          ...parsed.pages.slice(0, 15).map((p, idx) => {
+            const rawTable = p?.tableData;
+            const hasTable =
+              rawTable &&
+              Array.isArray(rawTable.headers) &&
+              rawTable.headers.length >= 2 &&
+              Array.isArray(rawTable.rows) &&
+              rawTable.rows.length >= 1;
+            const tableData = hasTable
+              ? {
+                  headers: rawTable.headers.slice(0, 4).map((h) => cleanCardText(h)),
+                  rows: rawTable.rows.slice(0, 6).map((r) => (Array.isArray(r) ? r.slice(0, 4).map((c) => cleanCardText(c)) : [cleanCardText(r)])),
+                }
+              : null;
+            let layout = validLayouts.includes(p.layout) ? p.layout : "points";
+            if (layout === "table" && !tableData) layout = "compare";
+            if (tableData && (!Array.isArray(p.bullets) || !p.bullets.length)) layout = "table";
+            return {
+              id: `card-${idx + 1}`,
+              type: "content",
+              layout,
+              badge: cleanCardText(p.badge || `PART ${String(idx + 1).padStart(2, "0")}`),
+              heading: cleanCardText(p.heading || `核心要点 ${idx + 1}`),
+              subtitle: "",
+              bullets: Array.isArray(p.bullets) ? p.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 5) : [],
+              tableData,
+              takeaway: cleanCardText(p.takeaway || ""),
+            };
+          }),
           {
             id: "card-outro",
             type: "outro",
             layout: "outro",
-            badge: "总结与关注",
-            heading: parsed.outroQuote || "把每一次思考与实践沉淀下来，复利会替你说话。",
+            badge: "总结与延伸",
+            heading: cleanCardText(parsed.outroQuote || "把关键机制吃透，才能把工具真正用出复利。"),
             subtitle: `关注 ${authorName} · ${authorBio}`,
             bullets: [],
-            takeaway: "觉得有帮助欢迎点赞收藏，评论区聊聊你的做法",
+            takeaway: cleanCardText(parsed.outroResource || "觉得有启发欢迎收藏备用，评论区交流你的实践经验"),
           },
         ];
         const hashtags = Array.isArray(parsed.hashtags) && parsed.hashtags.length ? parsed.hashtags : ["#知识分享", "#思源笔记", "#干货"];
@@ -8956,20 +9134,93 @@ class AIEngine {
           : `${parsed.coverTitle || docTitle}\n\n${hashtags.join(" ")}`;
         return {
           source: "ai",
+          angle: angleObj.key,
           deck: {
             title: String(parsed.coverTitle || docTitle || "").replace(/[【】]/g, ""),
-            coverSubtitle: parsed.coverSubtitle || "",
+            coverSubtitle: cleanCardText(parsed.coverSubtitle || ""),
             cards,
             xhsCaption: caption,
             hashtags,
           },
         };
       }
+      fallbackReason = this._lastError || "AI 返回内容未解析为有效卡片 JSON";
     }
 
     // Smart local editorial adaptation fallback
     const deck = parseMarkdownToXhsDeck(docTitle, clean, { authorName, authorBio });
-    return { source: "local", deck };
+    return { source: "local", deck, fallbackReason };
+  }
+
+  /* 8.5 Rewrite / Refine a SINGLE Xiaohongshu card against the full article (non-destructive!) */
+  async rewriteSingleXhsCard({ docTitle = "", rawMarkdown = "", cards = [], cardIndex = 0, instruction = "" } = {}) {
+    if (!this.isConfigured()) {
+      return { ok: false, message: "请先在「AI 配置」填写 API Key 与模型后再使用单页 AI 重写" };
+    }
+    const target = cards[cardIndex];
+    if (!target) return { ok: false, message: "未选中有效卡片" };
+    const clean = cleanSiYuanMarkdown(rawMarkdown || "").slice(0, 10000);
+    const siblings = cards
+      .map((c, i) => `P${i + 1}(${c.type === "cover" ? "封面" : c.type === "outro" ? "尾页" : c.layout}): ${c.heading || ""}`)
+      .join("\n");
+
+    const sys = `你是资深知识博主内容编辑。现在只精修这一套小红书贴图中的【第 ${cardIndex + 1} 页】，不要改动其他页，也不要与其他页内容重复。
+请结合文章完整原文与用户要求，输出这一页修订后的纯 JSON：
+{
+  "heading": "修订后的本页标题（封面可用【】高亮1个关键词）",
+  "subtitle": "封面副标题（非封面可留空）",
+  "layout": "steps|points|dark|quote|compare|table（封面保持cover，尾页保持outro）",
+  "bullets": ["2-4条紧扣原文核心干货的要点（封面填2条具体看点；table页可留空）"],
+  "tableData": {"headers": ["列1", "列2"], "rows": [["行1", "说明"]]},
+  "takeaway": "一句话关键提醒或洞见（可选）"
+}
+严禁出现原始 Markdown 符号（#、**、>），内容必须忠实于原文。`;
+
+    const userPrompt = [
+      `文章标题：${docTitle}`,
+      `\n整套卡片目录（避免与其他页重复）：\n${siblings}`,
+      `\n当前第 ${cardIndex + 1} 页原内容：\n${JSON.stringify({ type: target.type, layout: target.layout, heading: target.heading, subtitle: target.subtitle, bullets: target.bullets, tableData: target.tableData, takeaway: target.takeaway })}`,
+      instruction ? `\n用户对本页的具体修改要求：${instruction}` : "\n请重新抓准这一页最核心、最有信息量的原文干货，去掉废话并提升可读性。",
+      `\n文章原文：\n${clean}`,
+    ].join("\n");
+
+    const raw = await this.callLLM(sys, userPrompt, { timeoutMs: 45000, temperature: 0.25 });
+    const parsed = safeParseJson(raw);
+    if (!parsed || typeof parsed !== "object") {
+      return { ok: false, message: `单页重写失败：${this._lastError || "未解析出有效内容"}` };
+    }
+
+    const patch = {
+      heading: cleanCardText(parsed.heading || target.heading),
+      takeaway: cleanCardText(parsed.takeaway !== undefined ? parsed.takeaway : target.takeaway),
+    };
+    if (target.type === "cover") {
+      patch.subtitle = cleanCardText(parsed.subtitle || target.subtitle);
+      if (Array.isArray(parsed.bullets) && parsed.bullets.length) {
+        patch.bullets = parsed.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 2);
+      }
+    } else if (target.type === "content") {
+      const validLayouts = ["points", "steps", "dark", "quote", "compare", "table"];
+      const rawTable = parsed.tableData;
+      const hasTable =
+        rawTable &&
+        Array.isArray(rawTable.headers) &&
+        rawTable.headers.length >= 2 &&
+        Array.isArray(rawTable.rows) &&
+        rawTable.rows.length >= 1;
+      patch.tableData = hasTable
+        ? {
+            headers: rawTable.headers.slice(0, 4).map((h) => cleanCardText(h)),
+            rows: rawTable.rows.slice(0, 6).map((r) => (Array.isArray(r) ? r.slice(0, 4).map((c) => cleanCardText(c)) : [cleanCardText(r)])),
+          }
+        : target.tableData || null;
+      patch.layout = validLayouts.includes(parsed.layout) ? parsed.layout : target.layout;
+      if (patch.layout === "table" && !patch.tableData) patch.layout = "compare";
+      if (Array.isArray(parsed.bullets)) {
+        patch.bullets = parsed.bullets.map((x) => cleanCardText(x)).filter(Boolean).slice(0, 5);
+      }
+    }
+    return { ok: true, patch };
   }
 
   /* 9. Deep Paper Reading Studio (Combines paper-reading-companion + kelip-paper-reading + cns-figure-gallery!)
@@ -10928,8 +11179,16 @@ class NotebookWorkspaceComponent {
           el("button", {
             className: "ch-gantt-btn",
             type: "button",
-            text: "定制封面",
+            title: "修改本子名称、书脊配色与用途备注",
+            text: "重命名 / 封面",
             onClick: () => actions.openNotebookCustomizeModal(activeNb),
+          }),
+          el("button", {
+            className: "ch-gantt-btn is-danger-ghost",
+            type: "button",
+            title: docs.length === 0 ? "删除当前空白笔记本" : `删除当前笔记本（含 ${docs.length} 篇文档，需输入名称二次确认）`,
+            text: "删除本子",
+            onClick: () => actions.confirmDeleteNotebook(activeNb, docs.length),
           }),
           el("button", {
             className: "ch-gantt-btn",
@@ -19464,6 +19723,7 @@ class TasksWorkspaceComponent {
 
 
 
+
 const STARTER_SAMPLE_TITLE = "【中介效应】一个相关性，为什么可以有三套因果解释？";
 const STARTER_SAMPLE_MD = `> 做实证论文时最容易踩的坑：看到 X→M→Y 三条回归都显著，就以为证明了因果机制。
 
@@ -19624,6 +19884,9 @@ class CreatorStudioComponent {
     this.xhsCaption = "";
     this.activeCardIdx = 0;
     this.aiLoading = false;
+    this.cardAiLoading = false;
+    this.aiAngle = "faithful";
+    this.aiFocusNote = "";
     this.exporting = false;
     this.pushingStatus = "";
     this.brandDrawerOpen = false;
@@ -19723,21 +19986,52 @@ class CreatorStudioComponent {
     this.aiLoading = true;
     if (this._host) this.render(this._host, { recentDocs: this._allDocs });
     try {
-      const res = await ai.adaptForXiaohongshu(this.docTitle, this.markdown);
+      const res = await ai.adaptForXiaohongshu(this.docTitle, this.markdown, {
+        angle: this.aiAngle,
+        focusNote: this.aiFocusNote,
+      });
       if (res?.deck?.cards?.length) {
         this.cards = res.deck.cards;
         this.xhsCaption = res.deck.xhsCaption || this.xhsCaption;
         this.coverSubtitle = res.deck.coverSubtitle || this.coverSubtitle;
         this.activeCardIdx = 0;
-        bridge.notify(
-          res.source === "ai"
-            ? `✨ AI 已改写生成 ${this.cards.length} 张小红书干货贴图与配文`
-            : `⚡ 本地智能拆解生成 ${this.cards.length} 张小红书贴图与配文`
-        );
+        const angleLbl = XHS_REWRITE_ANGLES.find((a) => a.key === this.aiAngle)?.label || "忠实原文";
+        if (res.source === "ai") {
+          bridge.notify(`✨ AI 已按「${angleLbl}」生成 ${this.cards.length} 张干货贴图与配文 ✓`);
+        } else if (res.fallbackReason) {
+          bridge.notify(`AI 改写失败（${res.fallbackReason}），已先用本地规则拆解`, true);
+        } else {
+          bridge.notify(`⚡ 本地拆解生成 ${this.cards.length} 张贴图（配置 AI Key 后支持深度提炼）`);
+        }
       }
     } finally {
       this.aiLoading = false;
       if (this._host) this.render(this._host, { recentDocs: this._allDocs });
+    }
+  }
+
+  async runSingleCardAiRewrite(idx) {
+    if (this.cardAiLoading || !this.cards[idx]) return;
+    const { ai, bridge } = this.ctx;
+    this.cardAiLoading = true;
+    this.paintPreviewPane();
+    try {
+      const res = await ai.rewriteSingleXhsCard({
+        docTitle: this.docTitle,
+        rawMarkdown: this.markdown,
+        cards: this.cards,
+        cardIndex: idx,
+        instruction: this.aiFocusNote,
+      });
+      if (res?.ok && res.patch) {
+        Object.assign(this.cards[idx], res.patch);
+        bridge.notify(`✨ 已按原文重点精修 P${idx + 1} 卡片 ✓`);
+      } else {
+        bridge.notify(res?.message || "单页 AI 重写失败", true);
+      }
+    } finally {
+      this.cardAiLoading = false;
+      this.paintPreviewPane();
     }
   }
 
@@ -20477,11 +20771,37 @@ class CreatorStudioComponent {
         ])
       );
 
+      // Compact AI Focus & Angle Bar (controls what key points AI extracts without clutter!)
       this.previewPaneEl.appendChild(
-        el("div", {
-          className: "ch-cr-transfer-tip",
-          text: "免下载用法：点卡片「复制图」切到浏览器 ⌘V 粘贴、直接按住卡片拖出，或点「访达直拖」免解压一次拖入多图。",
-        })
+        el("div", { className: "ch-cr-ai-focus-bar" }, [
+          el("div", { className: "ch-cr-angle-pills" }, XHS_REWRITE_ANGLES.map((ang) =>
+            el("button", {
+              className: `ch-cr-angle-pill ${this.aiAngle === ang.key ? "is-active" : ""}`,
+              type: "button",
+              title: ang.desc,
+              text: ang.label,
+              onClick: () => {
+                this.aiAngle = ang.key;
+                this.paintPreviewPane();
+              },
+            })
+          )),
+          el("input", {
+            className: "ch-input ch-cr-focus-inp",
+            type: "text",
+            placeholder: "可选：指定 AI 抓什么重点（如「重点讲 6 个模块分工与避坑，忽略开头寒暄」）回车改写",
+            value: this.aiFocusNote,
+            onInput: (e) => { this.aiFocusNote = e.target.value; },
+            onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) this.runAiAdapt(); },
+          }),
+          el("button", {
+            className: "ch-mini-text-btn is-accent ch-cr-focus-go",
+            type: "button",
+            disabled: this.aiLoading,
+            text: this.aiLoading ? "提炼中..." : "按重点改写",
+            onClick: () => this.runAiAdapt(),
+          }),
+        ])
       );
 
       // Inline Active Card Quick Tweaker
@@ -20517,6 +20837,14 @@ class CreatorStudioComponent {
                 ))
               : null,
             el("div", { className: "ch-cr-ce-acts" }, [
+              el("button", {
+                className: "ch-mini-text-btn",
+                type: "button",
+                disabled: this.cardAiLoading,
+                title: "结合全文与上方重点要求，只重写当前这一页（不影响其他已满意的卡片）",
+                text: this.cardAiLoading ? "重写中..." : "✨ AI 重写此页",
+                onClick: () => this.runSingleCardAiRewrite(this.activeCardIdx),
+              }),
               el("button", {
                 className: "ch-mini-text-btn",
                 type: "button",
@@ -20586,6 +20914,18 @@ class CreatorStudioComponent {
                 value: (curCard.bullets || []).join("\n"),
                 onInput: (e) => {
                   curCard.bullets = e.target.value.split("\n").map((x) => x.trim()).filter(Boolean);
+                  this.repaintSingleCanvas(this.activeCardIdx);
+                },
+              })
+            : curCard.type === "cover"
+            ? el("textarea", {
+                className: "ch-textarea ch-cr-ce-bullets",
+                rows: 2,
+                placeholder: "封面看点速览（每行 1 条，最多 2 条，直接显示在封面导读块里）",
+                value: (curCard.bullets || []).join("\n"),
+                onInput: (e) => {
+                  curCard.bullets = e.target.value.split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 2);
+                  curCard.takeaway = curCard.bullets.join(" · ");
                   this.repaintSingleCanvas(this.activeCardIdx);
                 },
               })
@@ -22353,6 +22693,7 @@ class ModalManager {
     const curPal = resolveNotebookPalette(nb, customMeta, 0);
 
     const draft = {
+      name: nb.name || "",
       palette: cur.palette || curPal.key,
       subtitle: cur.subtitle || "",
       pinned: Boolean(cur.pinned),
@@ -22361,6 +22702,17 @@ class ModalManager {
 
     const paint = (body) => {
       body.innerHTML = "";
+      body.appendChild(
+        el("div", { className: "ch-field" }, [
+          el("label", { text: "笔记本名称（修改后将同步重命名思源原生笔记本）" }),
+          el("input", {
+            className: "ch-input",
+            type: "text",
+            value: draft.name,
+            onInput: (e) => { draft.name = e.target.value; },
+          }),
+        ])
+      );
       body.appendChild(
         el("div", { className: "ch-field" }, [
           el("label", { text: "选择书脊与封面配色（Kami 莫兰迪纸感色板）" }),
@@ -22407,19 +22759,135 @@ class ModalManager {
       width: 480,
       bodyBuilder: paint,
       footerBuilder: (foot) => {
+        foot.appendChild(
+          el("button", {
+            className: "ch-btn is-danger is-left",
+            type: "button",
+            text: "删除此本子",
+            onClick: () => {
+              this.close();
+              this.ctx.actions.confirmDeleteNotebook(nb);
+            },
+          })
+        );
         foot.appendChild(el("button", { className: "ch-btn", type: "button", text: "取消", onClick: () => this.close() }));
         foot.appendChild(
           el("button", {
             className: "ch-btn is-primary",
             type: "button",
-            text: "保存封面设置",
-            onClick: () => {
-              store.updateNotebookMeta(nb.id, draft);
-              bridge.notify(`已更新「${nb.name}」书架样式`);
+            text: "保存设置",
+            onClick: async () => {
+              const nextName = draft.name.trim();
+              if (nextName && nextName !== nb.name) {
+                const ok = await bridge.renameNotebook(nb.id, nextName);
+                if (!ok) return;
+              }
+              store.updateNotebookMeta(nb.id, {
+                palette: draft.palette,
+                subtitle: draft.subtitle,
+                pinned: draft.pinned,
+                hidden: draft.hidden,
+              });
               this.close();
+              await this.ctx.actions.refreshSiYuanData();
+              bridge.notify(`已更新「${nextName || nb.name}」设置 ✓`);
             },
           })
         );
+      },
+    });
+  }
+
+  /* 8.65 Safe Delete Notebook Confirmation Modal (1-click for empty notebooks; name-typed guard for non-empty!) */
+  openDeleteNotebookConfirmModal(nb, { docCount = 0, onDeleted = null } = {}) {
+    const { store, bridge } = this.ctx;
+    if (!nb?.id) return;
+    const isEmpty = !(Number(docCount) > 0);
+    let typedName = "";
+    let deleting = false;
+    let confirmBtn;
+
+    const updateBtnState = () => {
+      if (!confirmBtn) return;
+      confirmBtn.disabled = deleting || (!isEmpty && typedName.trim() !== String(nb.name || "").trim());
+    };
+
+    this.open({
+      title: isEmpty ? "删除空白笔记本" : "确认删除笔记本（含文档）",
+      width: 460,
+      bodyBuilder: (body) => {
+        body.appendChild(
+          el("div", { className: "ch-danger-confirm-box" }, [
+            el("p", {
+              className: "ch-danger-confirm-title",
+              text: isEmpty
+                ? `确定删除空白笔记本「${nb.name}」吗？`
+                : `警告：笔记本「${nb.name}」内仍有 ${docCount} 篇文档！`,
+            }),
+            el("p", {
+              className: "ch-danger-confirm-sub",
+              text: isEmpty
+                ? "该本子目前包含 0 篇文档，将直接从思源工作空间中移除，不影响其他笔记本。"
+                : "删除笔记本会将其下所有文档一并移出思源（可在思源数据历史/回收站找回，但请务必先确认）。为防误删，请在下方输入完整本子名称后确认。",
+            }),
+          ])
+        );
+        if (!isEmpty) {
+          body.appendChild(
+            el("div", { className: "ch-field", style: { marginTop: "10px" } }, [
+              el("label", { text: `请输入「${nb.name}」以解锁删除` }),
+              el("input", {
+                className: "ch-input",
+                type: "text",
+                placeholder: nb.name,
+                value: typedName,
+                onInput: (e) => {
+                  typedName = e.target.value;
+                  updateBtnState();
+                },
+              }),
+            ])
+          );
+        }
+      },
+      footerBuilder: (foot) => {
+        foot.appendChild(el("button", { className: "ch-btn", type: "button", text: "取消", onClick: () => this.close() }));
+        confirmBtn = el("button", {
+          className: "ch-btn is-danger",
+          type: "button",
+          disabled: !isEmpty,
+          text: isEmpty ? "确认删除本子" : "输入本子名后删除",
+          onClick: async (e) => {
+            if (deleting) return;
+            if (!isEmpty && typedName.trim() !== String(nb.name || "").trim()) return;
+            const btn = e.currentTarget;
+            deleting = true;
+            btn.disabled = true;
+            btn.textContent = "删除中...";
+            try {
+              const ok = await bridge.removeNotebook(nb.id);
+              if (ok) {
+                store.mutate((s) => {
+                  if (s.settings.notebookShelf?.customMeta?.[nb.id]) {
+                    delete s.settings.notebookShelf.customMeta[nb.id];
+                  }
+                  if (s.settings.defaultNewDocNotebookId === nb.id) s.settings.defaultNewDocNotebookId = "";
+                  if (s.settings.dailyNoteNotebookId === nb.id) s.settings.dailyNoteNotebookId = "";
+                  if (s.settings.literatureNotebookId === nb.id) s.settings.literatureNotebookId = "";
+                }, "settings");
+                this.close();
+                if (onDeleted) await onDeleted();
+                bridge.notify(`已删除笔记本「${nb.name}」✓`);
+              } else {
+                btn.textContent = isEmpty ? "确认删除本子" : "输入本子名后删除";
+              }
+            } finally {
+              deleting = false;
+              updateBtnState();
+            }
+          },
+        });
+        foot.appendChild(confirmBtn);
       },
     });
   }
@@ -25989,6 +26457,27 @@ class CarrotHomeWorkbench {
       openNotebookModal: (nb, opts) => self.ctx.actions.openNotebookWorkspace(nb, opts),
       openNotebookCustomizeModal: (nb) => self.modals.openNotebookCustomizeModal(nb),
       openNewNotebookModal: () => self.modals.openNewNotebookModal(),
+      confirmDeleteNotebook: (nb, docCount = null) => {
+        const overviewItem = (self.notebooksOverview || []).find((n) => n.id === nb?.id);
+        const cachedDocs = self.notebookWsComp.docsCache.get(nb?.id);
+        const resolvedCount =
+          docCount !== null && docCount !== undefined
+            ? Number(docCount)
+            : Array.isArray(cachedDocs)
+              ? cachedDocs.length
+              : Number(overviewItem?.docCount || 0);
+        self.modals.openDeleteNotebookConfirmModal(nb, {
+          docCount: resolvedCount,
+          onDeleted: async () => {
+            self.notebookWsComp.invalidateCache(nb?.id || "");
+            if (self.notebookWsComp.activeNotebookId === nb?.id) {
+              self.notebookWsComp.activeNotebookId = "";
+              self.notebookWsComp.currentHpath = "";
+            }
+            await self.refreshSiYuanData();
+          },
+        });
+      },
       openNewDocModal: (title, notebookId, subDir) => self.modals.openNewDocModal(title, notebookId, subDir),
       openSceneTemplateModal: (tplKey) => self.modals.openSceneTemplateModal(tplKey),
       openMilestoneModal: (ms) => self.modals.openMilestoneModal(ms),
@@ -26697,6 +27186,7 @@ if (typeof module !== "undefined" && module.exports && typeof require === "funct
       buildImageDragPayloads,
       AIEngine,
       AI_PROVIDER_PRESETS,
+      XHS_REWRITE_ANGLES,
       buildDeepReadSiYuanMarkdown,
       ZoteroBridge,
       DEFAULT_ACCOUNTING_PRESETS,

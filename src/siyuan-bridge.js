@@ -814,6 +814,41 @@ export class SiYuanBridge {
     return null;
   }
 
+  async renameNotebook(notebookId, newName) {
+    const cleanName = String(newName || "").trim();
+    if (!notebookId || !cleanName) return false;
+    if (!this.isSiYuan) {
+      const nb = this.mock.notebooks.find((n) => n.id === notebookId);
+      if (nb) nb.name = cleanName;
+      this._notebooksCache = null;
+      return true;
+    }
+    const res = await this.post("/api/notebook/renameNotebook", { notebook: notebookId, name: cleanName });
+    if (res?.code === 0) {
+      this._notebooksCache = null;
+      return true;
+    }
+    this.notify(`重命名笔记本失败：${res?.msg || "未知错误"}`, true);
+    return false;
+  }
+
+  async removeNotebook(notebookId) {
+    if (!notebookId) return false;
+    if (!this.isSiYuan) {
+      this.mock.notebooks = this.mock.notebooks.filter((n) => n.id !== notebookId);
+      this.mock.docs = this.mock.docs.filter((d) => d.box !== notebookId);
+      this._notebooksCache = null;
+      return true;
+    }
+    const res = await this.post("/api/notebook/removeNotebook", { notebook: notebookId });
+    if (res?.code === 0) {
+      this._notebooksCache = null;
+      return true;
+    }
+    this.notify(`删除笔记本失败：${res?.msg || "未知错误"}`, true);
+    return false;
+  }
+
   async moveDocsToTarget(docs = [], { toNotebookId = "", toParentDocId = "", toPath = "/" } = {}) {
     const validDocs = (docs || []).filter((d) => d && d.id && d.id !== toParentDocId);
     if (!validDocs.length || (!toNotebookId && !toParentDocId)) {

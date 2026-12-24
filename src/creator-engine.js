@@ -399,6 +399,20 @@ function parseTableAt(lines, startIdx) {
   return { tableData: { headers, rows }, nextIdx: idx };
 }
 
+function isWeChatCtaFluff(text = "") {
+  const s = String(text || "").trim();
+  if (!s) return true;
+  return /^(?:如果这篇对你有用|觉得有帮助|欢迎点个.?在看|点个.?在看|点赞|关注我|评论区说说|评论区聊聊|转发给|一键三连|往期推荐|点击阅读原文)/.test(s) ||
+    (/(?:在看|点赞|转发|收藏|关注)/.test(s) && /评论区|朋友|下期|欢迎/.test(s) && s.length < 90);
+}
+
+function isBareResourceChunk(chunk) {
+  if (!chunk || chunk.tableData) return false;
+  const items = chunk.bullets || [];
+  if (!items.length || items.length > 3) return false;
+  return items.every((b) => /https?:\/\/|github\.com|arxiv\.org/i.test(b) || isWeChatCtaFluff(b));
+}
+
 export function parseMarkdownToXhsDeck(docTitle = "", rawMarkdown = "", { authorName = "创作者", authorBio = "教学 · 科研 · AI 效率方法论" } = {}) {
   const md = cleanSiYuanMarkdown(rawMarkdown);
   const lines = md.split("\n");
@@ -549,20 +563,39 @@ export function parseMarkdownToXhsDeck(docTitle = "", rawMarkdown = "", { author
     flush();
   }
 
+  // Filter trailing WeChat CTA fluff & merge standalone resource-link chunks into previous card takeaway / outro
+  let trailingResourceNote = "";
+  const cleanedChunks = [];
+  for (const ch of rawChunks) {
+    const cleanBullets = (ch.bullets || []).filter((b) => !isWeChatCtaFluff(b));
+    const cleanQuote = isWeChatCtaFluff(ch.quoteText) ? "" : (ch.quoteText || "");
+    const nextCh = { ...ch, bullets: cleanBullets, quoteText: cleanQuote };
+    if (!nextCh.tableData && !nextCh.bullets.length && !nextCh.quoteText) continue;
+    if (isBareResourceChunk(nextCh) && cleanedChunks.length > 0) {
+      trailingResourceNote = nextCh.bullets.join(" ｜ ").slice(0, 90);
+      continue;
+    }
+    cleanedChunks.push(nextCh);
+  }
+
   // Enforce Xiaohongshu card budget (1 cover + up to 15 content + 1 outro <= 18)
-  const contentChunks = rawChunks.slice(0, 15);
+  const contentChunks = (cleanedChunks.length ? cleanedChunks : rawChunks).slice(0, 15);
   if (!contentChunks.length) {
     contentChunks.push({
       heading: "核心要点提炼",
       bullets: ["在左侧选择思源笔记或粘贴正文，即可自动拆分生成 1080×1440 小红书贴图卡片。"],
-      quoteText: "支持手动输入 --- 分页，或点「AI 一键改写」生成高点击标题与干货页。",
+      quoteText: "支持手动输入 --- 分页，或点「AI 改写贴图」按重点自动提炼。",
     });
   }
 
   // Pick subtitle from first quote or first bullet (cleanly trimmed at natural clause)
-  const firstPreview = contentChunks[0]?.quoteText || contentChunks[0]?.bullets?.[0] || "一篇能直接照着做的实战拆解";
+  const firstPreview = contentChunks[0]?.quoteText || contentChunks[0]?.bullets?.[0] || "核心要点与实操拆解";
   const coverSubtitle = firstPreview.length > 36 ? `${firstPreview.slice(0, 34).replace(/[，、：:]$/, "")}…` : firstPreview;
   const coverInfo = pickCoverHighlight(title);
+  const coverHighlights = contentChunks
+    .map((ch) => (ch.heading && !/^要点\s*\d+$/.test(ch.heading) ? ch.heading : ch.bullets?.[0] || ""))
+    .filter(Boolean)
+    .slice(0, 2);
 
   // Alternate editorial layouts so consecutive cards stay visually varied
   const layoutCycle = ["steps", "points", "dark", "compare", "quote"];
@@ -574,8 +607,8 @@ export function parseMarkdownToXhsDeck(docTitle = "", rawMarkdown = "", { author
       badge: "笔记卡片",
       heading: coverInfo.main,
       subtitle: coverSubtitle,
-      bullets: [],
-      takeaway: "",
+      bullets: coverHighlights,
+      takeaway: coverHighlights.join(" · "),
     },
   ];
 
@@ -600,7 +633,7 @@ export function parseMarkdownToXhsDeck(docTitle = "", rawMarkdown = "", { author
 
   const outroQuote =
     contentChunks[contentChunks.length - 1]?.quoteText ||
-    "把每一次研究与教学沉淀下来，复利会替你说话。";
+    "把每一次研究与实践沉淀下来，复利会替你说话。";
 
   cards.push({
     id: "card-outro",
@@ -610,7 +643,7 @@ export function parseMarkdownToXhsDeck(docTitle = "", rawMarkdown = "", { author
     heading: outroQuote,
     subtitle: `关注 ${authorName} · ${authorBio}`,
     bullets: [],
-    takeaway: "觉得有帮助欢迎点赞收藏，评论区交流你的做法",
+    takeaway: trailingResourceNote || "觉得有帮助欢迎点赞收藏，评论区交流你的做法",
   });
 
   const hashtags = inferHashtags(title, md);
@@ -864,11 +897,14 @@ function renderEditorialMinimalCard(ctx, card, { theme, pageIndex, totalPages, a
       curY += 28;
     }
 
-    // Soft alternating cream / mist preview blocks (signature 404NotBoring cover card rhythm)
-    const previewItems = [
-      `拆解核心判断框架：把「${cleanTitle.slice(0, 18)}」落到可执行动作。`,
-      `共 ${totalPages} 页结构化卡片，含关键要点、对比表格与检查清单。`,
-    ];
+    // Soft alternating cream / mist preview blocks (prefer real article highlights over generic filler!)
+    const realHighlights = Array.isArray(card.bullets) ? card.bullets.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 2) : [];
+    const previewItems = realHighlights.length
+      ? realHighlights
+      : [
+          `拆解核心判断框架：把「${cleanTitle.slice(0, 18)}」落到可执行动作。`,
+          `共 ${totalPages} 页结构化卡片，含关键要点、对比表格与检查清单。`,
+        ];
     previewItems.forEach((txt, idx) => {
       if (curY > 1060) return;
       ctx.font = `500 33px ${fontSans}`;
@@ -1317,7 +1353,10 @@ export function renderXhsCardCanvas(
 
       ctx.fillStyle = theme.bodyInk;
       ctx.font = `600 30px ${fontBody}`;
-      const previewTxt = `划开卡片，3 分钟拆解「${plainTitleFromBracketed(rawHeading).slice(0, 22)}」核心步骤与实操清单 →`;
+      const coverHl = Array.isArray(card.bullets) ? card.bullets.map((x) => String(x || "").trim()).filter(Boolean) : [];
+      const previewTxt = coverHl.length
+        ? coverHl.slice(0, 2).join("  ·  ")
+        : (card.takeaway || `划开卡片，完整拆解「${plainTitleFromBracketed(rawHeading).slice(0, 22)}」核心要点 →`);
       const pLines = wrapMixedText(ctx, previewTxt, W - padX * 2 - 68, 2);
       pLines.forEach((pl, pi) => ctx.fillText(pl, padX + 34, boxY + 102 + pi * 44));
     }

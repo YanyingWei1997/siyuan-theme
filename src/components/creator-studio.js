@@ -6,6 +6,7 @@
 import { el } from "../utils/dom.js";
 import { ICONS } from "../utils/icons.js";
 import { DEFAULT_YING_AVATAR_URL } from "../utils/default-avatar.js";
+import { XHS_REWRITE_ANGLES } from "../ai-engine.js";
 import {
   CREATOR_THEMES,
   XHS_LAYOUT_OPTIONS,
@@ -181,6 +182,9 @@ export class CreatorStudioComponent {
     this.xhsCaption = "";
     this.activeCardIdx = 0;
     this.aiLoading = false;
+    this.cardAiLoading = false;
+    this.aiAngle = "faithful";
+    this.aiFocusNote = "";
     this.exporting = false;
     this.pushingStatus = "";
     this.brandDrawerOpen = false;
@@ -280,21 +284,52 @@ export class CreatorStudioComponent {
     this.aiLoading = true;
     if (this._host) this.render(this._host, { recentDocs: this._allDocs });
     try {
-      const res = await ai.adaptForXiaohongshu(this.docTitle, this.markdown);
+      const res = await ai.adaptForXiaohongshu(this.docTitle, this.markdown, {
+        angle: this.aiAngle,
+        focusNote: this.aiFocusNote,
+      });
       if (res?.deck?.cards?.length) {
         this.cards = res.deck.cards;
         this.xhsCaption = res.deck.xhsCaption || this.xhsCaption;
         this.coverSubtitle = res.deck.coverSubtitle || this.coverSubtitle;
         this.activeCardIdx = 0;
-        bridge.notify(
-          res.source === "ai"
-            ? `✨ AI 已改写生成 ${this.cards.length} 张小红书干货贴图与配文`
-            : `⚡ 本地智能拆解生成 ${this.cards.length} 张小红书贴图与配文`
-        );
+        const angleLbl = XHS_REWRITE_ANGLES.find((a) => a.key === this.aiAngle)?.label || "忠实原文";
+        if (res.source === "ai") {
+          bridge.notify(`✨ AI 已按「${angleLbl}」生成 ${this.cards.length} 张干货贴图与配文 ✓`);
+        } else if (res.fallbackReason) {
+          bridge.notify(`AI 改写失败（${res.fallbackReason}），已先用本地规则拆解`, true);
+        } else {
+          bridge.notify(`⚡ 本地拆解生成 ${this.cards.length} 张贴图（配置 AI Key 后支持深度提炼）`);
+        }
       }
     } finally {
       this.aiLoading = false;
       if (this._host) this.render(this._host, { recentDocs: this._allDocs });
+    }
+  }
+
+  async runSingleCardAiRewrite(idx) {
+    if (this.cardAiLoading || !this.cards[idx]) return;
+    const { ai, bridge } = this.ctx;
+    this.cardAiLoading = true;
+    this.paintPreviewPane();
+    try {
+      const res = await ai.rewriteSingleXhsCard({
+        docTitle: this.docTitle,
+        rawMarkdown: this.markdown,
+        cards: this.cards,
+        cardIndex: idx,
+        instruction: this.aiFocusNote,
+      });
+      if (res?.ok && res.patch) {
+        Object.assign(this.cards[idx], res.patch);
+        bridge.notify(`✨ 已按原文重点精修 P${idx + 1} 卡片 ✓`);
+      } else {
+        bridge.notify(res?.message || "单页 AI 重写失败", true);
+      }
+    } finally {
+      this.cardAiLoading = false;
+      this.paintPreviewPane();
     }
   }
 
@@ -1034,11 +1069,37 @@ export class CreatorStudioComponent {
         ])
       );
 
+      // Compact AI Focus & Angle Bar (controls what key points AI extracts without clutter!)
       this.previewPaneEl.appendChild(
-        el("div", {
-          className: "ch-cr-transfer-tip",
-          text: "免下载用法：点卡片「复制图」切到浏览器 ⌘V 粘贴、直接按住卡片拖出，或点「访达直拖」免解压一次拖入多图。",
-        })
+        el("div", { className: "ch-cr-ai-focus-bar" }, [
+          el("div", { className: "ch-cr-angle-pills" }, XHS_REWRITE_ANGLES.map((ang) =>
+            el("button", {
+              className: `ch-cr-angle-pill ${this.aiAngle === ang.key ? "is-active" : ""}`,
+              type: "button",
+              title: ang.desc,
+              text: ang.label,
+              onClick: () => {
+                this.aiAngle = ang.key;
+                this.paintPreviewPane();
+              },
+            })
+          )),
+          el("input", {
+            className: "ch-input ch-cr-focus-inp",
+            type: "text",
+            placeholder: "可选：指定 AI 抓什么重点（如「重点讲 6 个模块分工与避坑，忽略开头寒暄」）回车改写",
+            value: this.aiFocusNote,
+            onInput: (e) => { this.aiFocusNote = e.target.value; },
+            onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) this.runAiAdapt(); },
+          }),
+          el("button", {
+            className: "ch-mini-text-btn is-accent ch-cr-focus-go",
+            type: "button",
+            disabled: this.aiLoading,
+            text: this.aiLoading ? "提炼中..." : "按重点改写",
+            onClick: () => this.runAiAdapt(),
+          }),
+        ])
       );
 
       // Inline Active Card Quick Tweaker
@@ -1074,6 +1135,14 @@ export class CreatorStudioComponent {
                 ))
               : null,
             el("div", { className: "ch-cr-ce-acts" }, [
+              el("button", {
+                className: "ch-mini-text-btn",
+                type: "button",
+                disabled: this.cardAiLoading,
+                title: "结合全文与上方重点要求，只重写当前这一页（不影响其他已满意的卡片）",
+                text: this.cardAiLoading ? "重写中..." : "✨ AI 重写此页",
+                onClick: () => this.runSingleCardAiRewrite(this.activeCardIdx),
+              }),
               el("button", {
                 className: "ch-mini-text-btn",
                 type: "button",
@@ -1143,6 +1212,18 @@ export class CreatorStudioComponent {
                 value: (curCard.bullets || []).join("\n"),
                 onInput: (e) => {
                   curCard.bullets = e.target.value.split("\n").map((x) => x.trim()).filter(Boolean);
+                  this.repaintSingleCanvas(this.activeCardIdx);
+                },
+              })
+            : curCard.type === "cover"
+            ? el("textarea", {
+                className: "ch-textarea ch-cr-ce-bullets",
+                rows: 2,
+                placeholder: "封面看点速览（每行 1 条，最多 2 条，直接显示在封面导读块里）",
+                value: (curCard.bullets || []).join("\n"),
+                onInput: (e) => {
+                  curCard.bullets = e.target.value.split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 2);
+                  curCard.takeaway = curCard.bullets.join(" · ");
                   this.repaintSingleCanvas(this.activeCardIdx);
                 },
               })
