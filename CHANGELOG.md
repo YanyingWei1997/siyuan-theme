@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.6.5
+
+- Refine `我的本子` toolbar layout: keep notebook metadata actions (`置顶本子` / `重命名·封面` / `删除本子`) in the banner and move `+ 新建本子` & `+ 在此本新建笔记` right next to the breadcrumb in the toolbar strip for cleaner visual balance.
+
 ## 2.6.4
 
 - **Notebook Rename & Safe Delete (`重命名 / 删除本子`)**: Rename notebooks directly inside `重命名 / 封面` and delete unwanted notebooks cleanly from `我的本子` (1-click confirm for empty notebooks, typed-name confirmation guard for non-empty notebooks).

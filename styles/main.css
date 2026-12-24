@@ -6400,8 +6400,24 @@ html[data-theme-mode="dark"] .ch-floating-home-btn {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
+}
+
+.ch-nb-bar-div {
+  width: 1px;
+  height: 16px;
+  background: var(--ch-border-strong);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.ch-nb-bar-btn {
+  height: 28px !important;
+  padding: 0 11px !important;
+  font-size: 12px !important;
+  border-radius: 7px !important;
+  white-space: nowrap;
 }
 
 .ch-nb-up-btn {

@@ -277,19 +277,6 @@ export class NotebookWorkspaceComponent {
             text: "删除本子",
             onClick: () => actions.confirmDeleteNotebook(activeNb, docs.length),
           }),
-          el("button", {
-            className: "ch-gantt-btn",
-            type: "button",
-            title: "新建一个思源原生笔记本，并可同步设置配色与副标题",
-            text: "+ 新建本子",
-            onClick: () => actions.openNewNotebookModal(),
-          }),
-          el("button", {
-            className: "ch-gantt-btn is-primary",
-            type: "button",
-            text: this.currentHpath ? "+ 在当前目录新建" : "+ 在此本新建笔记",
-            onClick: () => actions.openNewDocModal("", activeNb.id, this.currentHpath),
-          }),
         ]),
       ])
     );
@@ -378,6 +365,26 @@ export class NotebookWorkspaceComponent {
         })
       );
     }
+
+    // Quick Create Actions placed right beside breadcrumb in the toolbar strip
+    crumbRow.appendChild(el("span", { className: "ch-nb-bar-div", "aria-hidden": "true" }));
+    crumbRow.appendChild(
+      el("button", {
+        className: "ch-gantt-btn ch-nb-bar-btn",
+        type: "button",
+        title: "新建一个思源原生笔记本，并可同步设置配色与副标题",
+        text: "+ 新建本子",
+        onClick: () => actions.openNewNotebookModal(),
+      })
+    );
+    crumbRow.appendChild(
+      el("button", {
+        className: "ch-gantt-btn is-primary ch-nb-bar-btn",
+        type: "button",
+        text: this.currentHpath ? "+ 在当前目录新建" : "+ 在此本新建笔记",
+        onClick: () => actions.openNewDocModal("", activeNb.id, this.currentHpath),
+      })
+    );
 
     navBar.appendChild(crumbRow);
 
