@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.6.6
+
+- **Critical Fix for SiYuan AI Requests (`POST /api/network/forwardProxy`)**: Removed `payloadEncoding: "text"` from `callLLM` and `fetchAvailableModels`. SiYuan kernel's `network.go` `case "text":` omits `fallthrough`, which silently dropped the HTTP POST body on every `chat/completions` call while `GET /models` succeeded. Omitting `payloadEncoding` sends JSON payloads intact across all SiYuan versions (DeepSeek, MiniMax, Zhipu, Kimi, OpenAI, Ollama).
+- **Per-Provider API Key Vault & Key Mismatch Guard**:
+  - Save each provider's `{ apiUrl, apiKey, model }` independently in `settings.ai.providerConfigs`, so switching provider presets never leaks one provider's key into another provider's endpoint (preventing false `HTTP 401` errors) and switching back restores your saved key/model automatically.
+  - Detect common mismatched key prefixes (`sk-cp-` MiniMax Coding Plan, `sk-kimi-` Kimi Code, `sk-ant-` Anthropic) and provide a 1-click switch button instead of failing with a raw 401.
+  - Ensure `buildShareTemplateState()` strips both active `apiKey` and all `providerConfigs` when exporting share templates.
+
 ## 2.6.5
 
 - Refine `我的本子` toolbar layout: keep notebook metadata actions (`置顶本子` / `重命名·封面` / `删除本子`) in the banner and move `+ 新建本子` & `+ 在此本新建笔记` right next to the breadcrumb in the toolbar strip for cleaner visual balance.

@@ -200,6 +200,7 @@ export function createDefaultState() {
         apiUrl: "https://api.deepseek.com/v1",
         apiKey: "",
         model: "deepseek-chat",
+        providerConfigs: {},
       },
       showStickyNotes: true,
       stickyNotesFolded: false,
@@ -668,6 +669,22 @@ export class WorkbenchStore {
       if (!this.state.settings.zotero || typeof this.state.settings.zotero !== "object") {
         this.state.settings.zotero = createDefaultState().settings.zotero;
       }
+      if (!this.state.settings.ai || typeof this.state.settings.ai !== "object") {
+        this.state.settings.ai = createDefaultState().settings.ai;
+      }
+      if (!this.state.settings.ai.providerConfigs || typeof this.state.settings.ai.providerConfigs !== "object") {
+        this.state.settings.ai.providerConfigs = {};
+      }
+      if (this.state.settings.ai.provider && (this.state.settings.ai.apiKey || this.state.settings.ai.model)) {
+        const curProv = this.state.settings.ai.provider;
+        if (!this.state.settings.ai.providerConfigs[curProv]) {
+          this.state.settings.ai.providerConfigs[curProv] = {
+            apiUrl: this.state.settings.ai.apiUrl || "",
+            apiKey: this.state.settings.ai.apiKey || "",
+            model: this.state.settings.ai.model || "",
+          };
+        }
+      }
       if (!this.state.literatureStudy || typeof this.state.literatureStudy !== "object") {
         this.state.literatureStudy = { figures: [], phrases: [] };
       }
@@ -758,6 +775,71 @@ export class WorkbenchStore {
     updater(this.state);
     this.scheduleSave();
     this.emit(scope);
+  }
+
+  updateAiConfig(patch = {}) {
+    this.mutate((st) => {
+      st.settings.ai = st.settings.ai || createDefaultState().settings.ai;
+      if (!st.settings.ai.providerConfigs || typeof st.settings.ai.providerConfigs !== "object") {
+        st.settings.ai.providerConfigs = {};
+      }
+      Object.assign(st.settings.ai, patch);
+      const prov = st.settings.ai.provider || "custom";
+      st.settings.ai.providerConfigs[prov] = {
+        apiUrl: st.settings.ai.apiUrl || "",
+        apiKey: st.settings.ai.apiKey || "",
+        model: st.settings.ai.model || "",
+      };
+    }, "settings");
+  }
+
+  switchAiProvider(nextProvider, defaultApiUrl = "") {
+    this.mutate((st) => {
+      st.settings.ai = st.settings.ai || createDefaultState().settings.ai;
+      if (!st.settings.ai.providerConfigs || typeof st.settings.ai.providerConfigs !== "object") {
+        st.settings.ai.providerConfigs = {};
+      }
+      const prev = st.settings.ai.provider;
+      if (prev) {
+        st.settings.ai.providerConfigs[prev] = {
+          apiUrl: st.settings.ai.apiUrl || "",
+          apiKey: st.settings.ai.apiKey || "",
+          model: st.settings.ai.model || "",
+        };
+      }
+      const saved = st.settings.ai.providerConfigs[nextProvider];
+      st.settings.ai.provider = nextProvider;
+      st.settings.ai.apiUrl = (saved && saved.apiUrl) ? saved.apiUrl : (defaultApiUrl || "");
+      st.settings.ai.apiKey = (saved && saved.apiKey) ? saved.apiKey : "";
+      st.settings.ai.model = (saved && saved.model) ? saved.model : "";
+    }, "settings");
+  }
+
+  applyDetectedAiProvider(targetProvider, targetApiUrl) {
+    this.mutate((st) => {
+      st.settings.ai = st.settings.ai || createDefaultState().settings.ai;
+      if (!st.settings.ai.providerConfigs || typeof st.settings.ai.providerConfigs !== "object") {
+        st.settings.ai.providerConfigs = {};
+      }
+      const prev = st.settings.ai.provider;
+      const movingKey = String(st.settings.ai.apiKey || "").trim();
+      if (prev && prev !== targetProvider && st.settings.ai.providerConfigs[prev]?.apiKey === movingKey) {
+        st.settings.ai.providerConfigs[prev] = {
+          ...st.settings.ai.providerConfigs[prev],
+          apiKey: "",
+        };
+      }
+      const existing = st.settings.ai.providerConfigs[targetProvider] || {};
+      st.settings.ai.provider = targetProvider;
+      st.settings.ai.apiUrl = targetApiUrl || existing.apiUrl || "";
+      st.settings.ai.apiKey = movingKey || existing.apiKey || "";
+      st.settings.ai.model = existing.model || "";
+      st.settings.ai.providerConfigs[targetProvider] = {
+        apiUrl: st.settings.ai.apiUrl,
+        apiKey: st.settings.ai.apiKey,
+        model: st.settings.ai.model,
+      };
+    }, "settings");
   }
 
   setNotebookShelfMode(mode) {
@@ -2042,7 +2124,7 @@ export class WorkbenchStore {
       hiddenModules: { ...(cur.hiddenModules || {}) },
       focusDurationMin: cur.focusDurationMin || 25,
       breakDurationMin: cur.breakDurationMin || 5,
-      ai: { ...clean.settings.ai, apiKey: "" },
+      ai: { ...clean.settings.ai, apiKey: "", providerConfigs: {} },
     };
     clean.creator = {
       ...clean.creator,

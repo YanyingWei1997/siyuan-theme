@@ -105,6 +105,54 @@ export const AI_PROVIDER_PRESETS = [
   },
 ];
 
+export function detectApiKeyProviderHint(apiKey = "", apiUrl = "", currentProvider = "") {
+  const key = String(apiKey || "").trim();
+  const url = String(apiUrl || "").trim();
+  if (!key) return null;
+  const rules = [
+    {
+      prefix: "sk-cp-",
+      provider: "minimax",
+      label: "MiniMax",
+      apiUrl: "https://api.minimaxi.com/v1",
+      hostRe: /minimaxi?\.com/i,
+      reason: "检测到 MiniMax Coding Plan 专用 Key（sk-cp-...）",
+    },
+    {
+      prefix: "sk-kimi-",
+      provider: "moonshot",
+      label: "Kimi Code",
+      apiUrl: "https://api.kimi.com/coding/v1",
+      hostRe: /kimi\.com/i,
+      reason: "检测到 Kimi Code 专用 Key（sk-kimi-...）",
+    },
+    {
+      prefix: "sk-ant-",
+      provider: "openai",
+      label: "Anthropic / Claude",
+      apiUrl: "https://api.anthropic.com/v1",
+      hostRe: /anthropic\.com/i,
+      reason: "检测到 Anthropic 专用 Key（sk-ant-...）",
+    },
+  ];
+  for (const r of rules) {
+    if (key.startsWith(r.prefix)) {
+      if (!url || !r.hostRe.test(url)) {
+        return {
+          mismatch: true,
+          provider: r.provider,
+          label: r.label,
+          apiUrl: r.apiUrl,
+          currentProvider: currentProvider || "",
+          reason: r.reason,
+        };
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
 function stripThinkAndFences(raw) {
   let s = String(raw || "").trim();
   s = s.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
@@ -537,8 +585,14 @@ export class AIEngine {
     try {
       let parsed = null;
       if (this.bridge.isSiYuan) {
-        const headers = [];
+        const headers = [
+          { "Content-Type": "application/json" },
+          { Accept: "application/json" },
+        ];
         if (cfg.apiKey) headers.push({ Authorization: `Bearer ${cfg.apiKey}` });
+        // NOTE: Do NOT pass payloadEncoding:"text" to SiYuan /api/network/forwardProxy!
+        // SiYuan kernel/api/network.go has `case "text":` without fallthrough, which silently drops POST bodies.
+        // Omitting payloadEncoding falls into default -> request.SetBody(...) and sends JSON intact.
         const proxyRes = await withTimeout(
           this.bridge.post("/api/network/forwardProxy", {
             url,
@@ -548,7 +602,6 @@ export class AIEngine {
             headers,
             redirect: true,
             payload: JSON.stringify(bodyObj),
-            payloadEncoding: "text",
             responseEncoding: "text",
           }),
           timeoutMs + 3000
@@ -631,6 +684,16 @@ export class AIEngine {
       }
     };
 
+    const withTimeout = (promise, ms) => {
+      let timer;
+      return Promise.race([
+        promise.finally(() => clearTimeout(timer)),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`请求超时（>${Math.round(ms / 1000)}s）`)), ms);
+        }),
+      ]);
+    };
+
     const requestJson = async (url) => {
       if (this.bridge.isSiYuan) {
         const headers = [{ Accept: "application/json" }];
@@ -642,17 +705,18 @@ export class AIEngine {
             headers.push({ Authorization: `Bearer ${apiKey}` });
           }
         }
-        const proxyRes = await this.bridge.post("/api/network/forwardProxy", {
-          url,
-          method: "GET",
-          timeout: 15000,
-          contentType: "application/json",
-          headers,
-          redirect: true,
-          payload: "",
-          payloadEncoding: "text",
-          responseEncoding: "text",
-        });
+        const proxyRes = await withTimeout(
+          this.bridge.post("/api/network/forwardProxy", {
+            url,
+            method: "GET",
+            timeout: 15000,
+            contentType: "application/json",
+            headers,
+            redirect: true,
+            responseEncoding: "text",
+          }),
+          18000
+        );
         const status = proxyRes?.data?.status;
         const rawBody = proxyRes?.data?.body;
         if (proxyRes?.code === 0 && status >= 200 && status < 300) {
@@ -661,7 +725,7 @@ export class AIEngine {
           if (!str) throw new Error("接口返回空内容");
           return JSON.parse(str);
         }
-        const detail = extractErrorDetail(rawBody);
+        const detail = extractErrorDetail(rawBody || proxyRes?.msg);
         const err = new Error(`HTTP ${status || proxyRes?.code || "网络错误"}${detail ? `：${detail}` : ""}`);
         err.status = status || 0;
         throw err;
@@ -675,7 +739,7 @@ export class AIEngine {
           headers.Authorization = `Bearer ${apiKey}`;
         }
       }
-      const res = await fetch(url, { method: "GET", headers });
+      const res = await withTimeout(fetch(url, { method: "GET", headers }), 18000);
       const text = await res.text();
       if (!res.ok) {
         const detail = extractErrorDetail(text);
@@ -750,12 +814,19 @@ export class AIEngine {
       }
     }
 
+    const keyHint = (lastErr?.status === 401 || lastErr?.status === 403)
+      ? detectApiKeyProviderHint(apiKey, base, cfg.provider)
+      : null;
+
     return {
       ok: false,
       source: "error",
       endpoint: lastUrl,
       models: [],
-      message: `拉取模型失败（${lastErr?.message || "未知错误"}），请核对 API Key / Base URL，或直接在上方手动填写模型名`,
+      keyHint,
+      message: keyHint
+        ? `鉴权不匹配（HTTP ${lastErr.status}）：${keyHint.reason}，但当前请求的是 ${base}。请点下方按钮一键切到 ${keyHint.label}，或换用当前服务商对应的 API Key`
+        : `拉取模型失败（${lastErr?.message || "未知错误"}），请核对 API Key / Base URL，或直接在上方手动填写模型名`,
     };
   }
 

@@ -11136,6 +11136,36 @@ html[data-theme-mode="dark"] .ch-floating-home-btn {
   font-weight: 500;
 }
 
+.ch-ai-mismatch-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ch-ai-mismatch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ch-adv-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ch-chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ch-accent);
+  flex-shrink: 0;
+}
+
+.ch-adv-chip.is-active .ch-chip-dot {
+  background: #ffffff;
+}
+
 /* ==========================================================================
    Batch & Smart Organize Notes into Notebooks / Folders (我的本子一键归类)
    ========================================================================== */

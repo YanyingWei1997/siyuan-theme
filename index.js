@@ -3087,6 +3087,7 @@ function createDefaultState() {
         apiUrl: "https://api.deepseek.com/v1",
         apiKey: "",
         model: "deepseek-chat",
+        providerConfigs: {},
       },
       showStickyNotes: true,
       stickyNotesFolded: false,
@@ -3554,6 +3555,22 @@ class WorkbenchStore {
       if (!this.state.settings.zotero || typeof this.state.settings.zotero !== "object") {
         this.state.settings.zotero = createDefaultState().settings.zotero;
       }
+      if (!this.state.settings.ai || typeof this.state.settings.ai !== "object") {
+        this.state.settings.ai = createDefaultState().settings.ai;
+      }
+      if (!this.state.settings.ai.providerConfigs || typeof this.state.settings.ai.providerConfigs !== "object") {
+        this.state.settings.ai.providerConfigs = {};
+      }
+      if (this.state.settings.ai.provider && (this.state.settings.ai.apiKey || this.state.settings.ai.model)) {
+        const curProv = this.state.settings.ai.provider;
+        if (!this.state.settings.ai.providerConfigs[curProv]) {
+          this.state.settings.ai.providerConfigs[curProv] = {
+            apiUrl: this.state.settings.ai.apiUrl || "",
+            apiKey: this.state.settings.ai.apiKey || "",
+            model: this.state.settings.ai.model || "",
+          };
+        }
+      }
       if (!this.state.literatureStudy || typeof this.state.literatureStudy !== "object") {
         this.state.literatureStudy = { figures: [], phrases: [] };
       }
@@ -3644,6 +3661,71 @@ class WorkbenchStore {
     updater(this.state);
     this.scheduleSave();
     this.emit(scope);
+  }
+
+  updateAiConfig(patch = {}) {
+    this.mutate((st) => {
+      st.settings.ai = st.settings.ai || createDefaultState().settings.ai;
+      if (!st.settings.ai.providerConfigs || typeof st.settings.ai.providerConfigs !== "object") {
+        st.settings.ai.providerConfigs = {};
+      }
+      Object.assign(st.settings.ai, patch);
+      const prov = st.settings.ai.provider || "custom";
+      st.settings.ai.providerConfigs[prov] = {
+        apiUrl: st.settings.ai.apiUrl || "",
+        apiKey: st.settings.ai.apiKey || "",
+        model: st.settings.ai.model || "",
+      };
+    }, "settings");
+  }
+
+  switchAiProvider(nextProvider, defaultApiUrl = "") {
+    this.mutate((st) => {
+      st.settings.ai = st.settings.ai || createDefaultState().settings.ai;
+      if (!st.settings.ai.providerConfigs || typeof st.settings.ai.providerConfigs !== "object") {
+        st.settings.ai.providerConfigs = {};
+      }
+      const prev = st.settings.ai.provider;
+      if (prev) {
+        st.settings.ai.providerConfigs[prev] = {
+          apiUrl: st.settings.ai.apiUrl || "",
+          apiKey: st.settings.ai.apiKey || "",
+          model: st.settings.ai.model || "",
+        };
+      }
+      const saved = st.settings.ai.providerConfigs[nextProvider];
+      st.settings.ai.provider = nextProvider;
+      st.settings.ai.apiUrl = (saved && saved.apiUrl) ? saved.apiUrl : (defaultApiUrl || "");
+      st.settings.ai.apiKey = (saved && saved.apiKey) ? saved.apiKey : "";
+      st.settings.ai.model = (saved && saved.model) ? saved.model : "";
+    }, "settings");
+  }
+
+  applyDetectedAiProvider(targetProvider, targetApiUrl) {
+    this.mutate((st) => {
+      st.settings.ai = st.settings.ai || createDefaultState().settings.ai;
+      if (!st.settings.ai.providerConfigs || typeof st.settings.ai.providerConfigs !== "object") {
+        st.settings.ai.providerConfigs = {};
+      }
+      const prev = st.settings.ai.provider;
+      const movingKey = String(st.settings.ai.apiKey || "").trim();
+      if (prev && prev !== targetProvider && st.settings.ai.providerConfigs[prev]?.apiKey === movingKey) {
+        st.settings.ai.providerConfigs[prev] = {
+          ...st.settings.ai.providerConfigs[prev],
+          apiKey: "",
+        };
+      }
+      const existing = st.settings.ai.providerConfigs[targetProvider] || {};
+      st.settings.ai.provider = targetProvider;
+      st.settings.ai.apiUrl = targetApiUrl || existing.apiUrl || "";
+      st.settings.ai.apiKey = movingKey || existing.apiKey || "";
+      st.settings.ai.model = existing.model || "";
+      st.settings.ai.providerConfigs[targetProvider] = {
+        apiUrl: st.settings.ai.apiUrl,
+        apiKey: st.settings.ai.apiKey,
+        model: st.settings.ai.model,
+      };
+    }, "settings");
   }
 
   setNotebookShelfMode(mode) {
@@ -4928,7 +5010,7 @@ class WorkbenchStore {
       hiddenModules: { ...(cur.hiddenModules || {}) },
       focusDurationMin: cur.focusDurationMin || 25,
       breakDurationMin: cur.breakDurationMin || 5,
-      ai: { ...clean.settings.ai, apiKey: "" },
+      ai: { ...clean.settings.ai, apiKey: "", providerConfigs: {} },
     };
     clean.creator = {
       ...clean.creator,
@@ -8131,6 +8213,53 @@ const AI_PROVIDER_PRESETS = [
     modelPlaceholder: "qwen2.5:7b",
   },
 ];
+function detectApiKeyProviderHint(apiKey = "", apiUrl = "", currentProvider = "") {
+  const key = String(apiKey || "").trim();
+  const url = String(apiUrl || "").trim();
+  if (!key) return null;
+  const rules = [
+    {
+      prefix: "sk-cp-",
+      provider: "minimax",
+      label: "MiniMax",
+      apiUrl: "https://api.minimaxi.com/v1",
+      hostRe: /minimaxi?\.com/i,
+      reason: "检测到 MiniMax Coding Plan 专用 Key（sk-cp-...）",
+    },
+    {
+      prefix: "sk-kimi-",
+      provider: "moonshot",
+      label: "Kimi Code",
+      apiUrl: "https://api.kimi.com/coding/v1",
+      hostRe: /kimi\.com/i,
+      reason: "检测到 Kimi Code 专用 Key（sk-kimi-...）",
+    },
+    {
+      prefix: "sk-ant-",
+      provider: "openai",
+      label: "Anthropic / Claude",
+      apiUrl: "https://api.anthropic.com/v1",
+      hostRe: /anthropic\.com/i,
+      reason: "检测到 Anthropic 专用 Key（sk-ant-...）",
+    },
+  ];
+  for (const r of rules) {
+    if (key.startsWith(r.prefix)) {
+      if (!url || !r.hostRe.test(url)) {
+        return {
+          mismatch: true,
+          provider: r.provider,
+          label: r.label,
+          apiUrl: r.apiUrl,
+          currentProvider: currentProvider || "",
+          reason: r.reason,
+        };
+      }
+      return null;
+    }
+  }
+  return null;
+}
 
 function stripThinkAndFences(raw) {
   let s = String(raw || "").trim();
@@ -8557,8 +8686,14 @@ class AIEngine {
     try {
       let parsed = null;
       if (this.bridge.isSiYuan) {
-        const headers = [];
+        const headers = [
+          { "Content-Type": "application/json" },
+          { Accept: "application/json" },
+        ];
         if (cfg.apiKey) headers.push({ Authorization: `Bearer ${cfg.apiKey}` });
+        // NOTE: Do NOT pass payloadEncoding:"text" to SiYuan /api/network/forwardProxy!
+        // SiYuan kernel/api/network.go has `case "text":` without fallthrough, which silently drops POST bodies.
+        // Omitting payloadEncoding falls into default -> request.SetBody(...) and sends JSON intact.
         const proxyRes = await withTimeout(
           this.bridge.post("/api/network/forwardProxy", {
             url,
@@ -8568,7 +8703,6 @@ class AIEngine {
             headers,
             redirect: true,
             payload: JSON.stringify(bodyObj),
-            payloadEncoding: "text",
             responseEncoding: "text",
           }),
           timeoutMs + 3000
@@ -8651,6 +8785,16 @@ class AIEngine {
       }
     };
 
+    const withTimeout = (promise, ms) => {
+      let timer;
+      return Promise.race([
+        promise.finally(() => clearTimeout(timer)),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`请求超时（>${Math.round(ms / 1000)}s）`)), ms);
+        }),
+      ]);
+    };
+
     const requestJson = async (url) => {
       if (this.bridge.isSiYuan) {
         const headers = [{ Accept: "application/json" }];
@@ -8662,17 +8806,18 @@ class AIEngine {
             headers.push({ Authorization: `Bearer ${apiKey}` });
           }
         }
-        const proxyRes = await this.bridge.post("/api/network/forwardProxy", {
-          url,
-          method: "GET",
-          timeout: 15000,
-          contentType: "application/json",
-          headers,
-          redirect: true,
-          payload: "",
-          payloadEncoding: "text",
-          responseEncoding: "text",
-        });
+        const proxyRes = await withTimeout(
+          this.bridge.post("/api/network/forwardProxy", {
+            url,
+            method: "GET",
+            timeout: 15000,
+            contentType: "application/json",
+            headers,
+            redirect: true,
+            responseEncoding: "text",
+          }),
+          18000
+        );
         const status = proxyRes?.data?.status;
         const rawBody = proxyRes?.data?.body;
         if (proxyRes?.code === 0 && status >= 200 && status < 300) {
@@ -8681,7 +8826,7 @@ class AIEngine {
           if (!str) throw new Error("接口返回空内容");
           return JSON.parse(str);
         }
-        const detail = extractErrorDetail(rawBody);
+        const detail = extractErrorDetail(rawBody || proxyRes?.msg);
         const err = new Error(`HTTP ${status || proxyRes?.code || "网络错误"}${detail ? `：${detail}` : ""}`);
         err.status = status || 0;
         throw err;
@@ -8695,7 +8840,7 @@ class AIEngine {
           headers.Authorization = `Bearer ${apiKey}`;
         }
       }
-      const res = await fetch(url, { method: "GET", headers });
+      const res = await withTimeout(fetch(url, { method: "GET", headers }), 18000);
       const text = await res.text();
       if (!res.ok) {
         const detail = extractErrorDetail(text);
@@ -8770,12 +8915,19 @@ class AIEngine {
       }
     }
 
+    const keyHint = (lastErr?.status === 401 || lastErr?.status === 403)
+      ? detectApiKeyProviderHint(apiKey, base, cfg.provider)
+      : null;
+
     return {
       ok: false,
       source: "error",
       endpoint: lastUrl,
       models: [],
-      message: `拉取模型失败（${lastErr?.message || "未知错误"}），请核对 API Key / Base URL，或直接在上方手动填写模型名`,
+      keyHint,
+      message: keyHint
+        ? `鉴权不匹配（HTTP ${lastErr.status}）：${keyHint.reason}，但当前请求的是 ${base}。请点下方按钮一键切到 ${keyHint.label}，或换用当前服务商对应的 API Key`
+        : `拉取模型失败（${lastErr?.message || "未知错误"}），请核对 API Key / Base URL，或直接在上方手动填写模型名`,
     };
   }
 
@@ -23434,6 +23586,8 @@ class ModalManager {
             filter: "",
             loading: false,
             lastFetchKey: "",
+            reqSeq: 0,
+            paintFn: null,
           };
         }
         const mState = this._aiModelState;
@@ -23444,9 +23598,9 @@ class ModalManager {
         };
 
         const triggerModelFetch = async ({ force = false } = {}) => {
-          if (mState.loading) return;
           const liveCfg = getLiveAiCfg();
           const fKey = getFetchKey();
+          if (mState.loading && !force && mState.activeFetchKey === fKey) return;
           if (!force && mState.lastFetchKey === fKey && mState.source === "remote" && mState.models.length) return;
           const isOllama = liveCfg.provider === "ollama" || /(?:127\.0\.0\.1|localhost):11434/i.test(String(liveCfg.apiUrl || ""));
           if (!liveCfg.apiUrl || (!liveCfg.apiKey && !isOllama)) {
@@ -23455,70 +23609,95 @@ class ModalManager {
             mState.endpoint = "";
             mState.status = !liveCfg.apiUrl
               ? "请先填写 API Base URL"
-              : "填好 API Key 后将实时请求接口 /models 拉取真实可用模型（未填也可直接手动输入模型名）";
+              : "填好当前服务商的 API Key 后，将实时请求 /models 拉取真实可用模型（各服务商 Key 独立保存，切换不会互串）";
             mState.lastFetchKey = "";
-            paintModelArea();
+            mState.paintFn?.();
             return;
           }
+          const preHint = detectApiKeyProviderHint(liveCfg.apiKey, liveCfg.apiUrl, liveCfg.provider);
+          if (preHint && !force) {
+            mState.models = [];
+            mState.source = "error";
+            mState.endpoint = `${String(liveCfg.apiUrl || "").replace(/\/+$/, "")}/models`;
+            mState.status = `${preHint.reason}，与当前接口地址不匹配，发送给当前地址会报 401。`;
+            mState.lastFetchKey = "";
+            if (!modelAreaHost.querySelector(".ch-ai-mismatch-banner")) {
+              mState.paintFn?.();
+            }
+            return;
+          }
+          const seq = ++mState.reqSeq;
           mState.loading = true;
+          mState.activeFetchKey = fKey;
           mState.status = "正在实时请求接口拉取可用模型列表...";
-          paintModelArea();
+          mState.paintFn?.();
           try {
             const res = await this.ctx.ai.fetchAvailableModels(liveCfg);
+            if (seq !== mState.reqSeq) return;
             mState.models = res.source === "remote" ? (res.models || []) : [];
             mState.source = res.source || (res.ok ? "remote" : "error");
             mState.endpoint = res.endpoint || "";
             mState.status = res.message || "";
             mState.lastFetchKey = res.source === "remote" ? fKey : "";
             // Auto-select first real model only when user hasn't typed a model yet
-            if (mState.models.length && !liveCfg.model) {
-              store.mutate((st) => { st.settings.ai.model = mState.models[0]; }, "settings");
+            if (mState.models.length && !getLiveAiCfg().model) {
+              store.updateAiConfig({ model: mState.models[0] });
             }
           } finally {
-            mState.loading = false;
-            paintModelArea();
+            if (seq === mState.reqSeq) {
+              mState.loading = false;
+              mState.activeFetchKey = "";
+              mState.paintFn?.();
+            }
           }
         };
 
         pane.appendChild(
           el("p", {
             className: "ch-hint-text",
-            text: "支持所有 OpenAI 兼容接口（通过思源内置代理实时请求，无跨域限制）。填好 API Key 后自动请求 /models 拉取真实可用模型；不填 Key 时自动使用内置中文智能解析。",
+            text: "支持所有 OpenAI 兼容接口（通过思源内置代理实时请求，无跨域限制）。每个服务商的 API Key 与模型独立保存，切换服务商不会互串；不填 Key 时自动使用内置中文智能解析。",
           })
         );
 
+        const providerVault = aiCfg.providerConfigs || {};
         pane.appendChild(
           el("div", { className: "ch-field" }, [
-            el("label", { text: "一键选择常见服务商地址" }),
-            el("div", { className: "ch-swatch-row" }, AI_PROVIDER_PRESETS.map((p) =>
-              el("button", {
+            el("label", { text: "一键选择常见服务商地址（独立保存各家 Key）" }),
+            el("div", { className: "ch-swatch-row" }, AI_PROVIDER_PRESETS.map((p) => {
+              const hasSavedKey = Boolean(
+                (aiCfg.provider === p.key ? aiCfg.apiKey : providerVault[p.key]?.apiKey)
+              );
+              return el("button", {
                 className: `ch-adv-chip ${aiCfg.provider === p.key ? "is-active" : ""}`,
                 type: "button",
-                text: p.label,
+                title: hasSavedKey ? `${p.label}（已保存独立 API Key）` : p.label,
                 onClick: () => {
-                  store.mutate((st) => {
-                    st.settings.ai = st.settings.ai || {};
-                    st.settings.ai.provider = p.key;
-                    st.settings.ai.apiUrl = p.apiUrl;
-                    st.settings.ai.model = "";
-                  }, "settings");
+                  clearTimeout(autoFetchTimer);
+                  mState.reqSeq = (mState.reqSeq || 0) + 1;
+                  mState.loading = false;
+                  mState.activeFetchKey = "";
+                  store.switchAiProvider(p.key, p.apiUrl);
                   mState.lastFetchKey = "";
                   mState.models = [];
                   mState.source = "idle";
                   mState.endpoint = "";
                   mState.filter = "";
                   mState.status = "";
+                  testStatus = "";
                   paint(body);
                 },
-              })
-            )),
+              }, [
+                hasSavedKey ? el("span", { className: "ch-chip-dot" }) : null,
+                p.label,
+              ]);
+            })),
           ])
         );
 
         let autoFetchTimer = null;
         const scheduleAutoFetch = () => {
           clearTimeout(autoFetchTimer);
-          autoFetchTimer = setTimeout(() => triggerModelFetch({ force: true }), 650);
+          autoFetchTimer = setTimeout(() => triggerModelFetch({ force: false }), 650);
         };
 
         pane.appendChild(
@@ -23530,11 +23709,14 @@ class ModalManager {
               placeholder: "例如：https://api.deepseek.com/v1 或 https://api.minimaxi.com/v1",
               value: aiCfg.apiUrl || "",
               onInput: (e) => {
-                store.mutate((st) => { st.settings.ai.apiUrl = e.target.value.trim(); }, "settings");
+                store.updateAiConfig({ apiUrl: e.target.value.trim() });
                 mState.lastFetchKey = "";
                 scheduleAutoFetch();
               },
-              onBlur: () => triggerModelFetch({ force: false }),
+              onBlur: (e) => {
+                if (!e.currentTarget?.isConnected) return;
+                triggerModelFetch({ force: false });
+              },
             }),
           ])
         );
@@ -23555,7 +23737,7 @@ class ModalManager {
             ? `拉取后点选，或手动输入如 ${curPreset.modelPlaceholder}`
             : "拉取后点选，或直接输入模型名...",
           value: aiCfg.model || "",
-          onInput: (e) => store.mutate((st) => { st.settings.ai.model = e.target.value.trim(); }, "settings"),
+          onInput: (e) => store.updateAiConfig({ model: e.target.value.trim() }),
         });
 
         const paintModelArea = () => {
@@ -23563,8 +23745,59 @@ class ModalManager {
           fetchBtnEl.disabled = mState.loading;
           fetchBtnEl.textContent = mState.loading ? "拉取中..." : "↻ 拉取模型";
 
-          const curVal = store.state.settings.ai?.model || "";
+          const curLive = getLiveAiCfg();
+          const curVal = curLive?.model || "";
           if (modelInputEl.value !== curVal) modelInputEl.value = curVal;
+
+          const mismatchHint = detectApiKeyProviderHint(curLive?.apiKey, curLive?.apiUrl, curLive?.provider);
+          if (mismatchHint) {
+            modelAreaHost.className = "ch-ai-model-picker is-error";
+            modelAreaHost.appendChild(
+              el("div", { className: "ch-ai-mismatch-banner" }, [
+                el("div", {
+                  className: "ch-ai-model-hint is-err",
+                  text: `⚠ ${mismatchHint.reason}，但当前请求地址是 ${curLive.apiUrl || "（未填）"}，直接请求会返回 HTTP 401。`,
+                }),
+                el("div", { className: "ch-ai-mismatch-actions" }, [
+                  el("button", {
+                    className: "ch-btn is-primary is-sm",
+                    type: "button",
+                    text: `一键切换到 ${mismatchHint.label} 并拉取模型`,
+                    onMouseDown: (e) => e.preventDefault(),
+                    onClick: () => {
+                      clearTimeout(autoFetchTimer);
+                      mState.reqSeq = (mState.reqSeq || 0) + 1;
+                      mState.loading = false;
+                      mState.activeFetchKey = "";
+                      store.applyDetectedAiProvider(mismatchHint.provider, mismatchHint.apiUrl);
+                      mState.lastFetchKey = "";
+                      mState.models = [];
+                      mState.source = "idle";
+                      mState.status = "";
+                      testStatus = "";
+                      paint(body);
+                    },
+                  }),
+                  el("button", {
+                    className: "ch-btn is-sm",
+                    type: "button",
+                    text: "清空此 Key（我要改用当前服务商）",
+                    onMouseDown: (e) => e.preventDefault(),
+                    onClick: () => {
+                      clearTimeout(autoFetchTimer);
+                      store.updateAiConfig({ apiKey: "", model: "" });
+                      mState.lastFetchKey = "";
+                      mState.models = [];
+                      mState.source = "idle";
+                      mState.status = "已清空不匹配的 Key，请粘贴当前服务商的 API Key";
+                      paint(body);
+                    },
+                  }),
+                ]),
+              ])
+            );
+            return;
+          }
 
           // Only show picker when models are ACTUALLY fetched from remote API (zero fake hardcoded lists!)
           if (mState.source === "remote" && mState.models.length) {
@@ -23608,7 +23841,7 @@ class ModalManager {
                   className: "ch-input ch-ai-model-select",
                   onChange: (e) => {
                     if (!e.target.value) return;
-                    store.mutate((st) => { st.settings.ai.model = e.target.value; }, "settings");
+                    store.updateAiConfig({ model: e.target.value });
                     modelInputEl.value = e.target.value;
                     paintModelArea();
                   },
@@ -23625,7 +23858,7 @@ class ModalManager {
                     type: "button",
                     text: m,
                     onClick: () => {
-                      store.mutate((st) => { st.settings.ai.model = m; }, "settings");
+                      store.updateAiConfig({ model: m });
                       modelInputEl.value = m;
                       paintModelArea();
                     },
@@ -23657,21 +23890,24 @@ class ModalManager {
               el("input", {
                 className: "ch-input",
                 type: "password",
-                placeholder: "sk-...",
+                placeholder: curPreset ? `粘贴 ${curPreset.label} 的 API Key (sk-...)` : "sk-...",
                 value: aiCfg.apiKey || "",
                 onInput: (e) => {
                   const val = e.target.value.trim();
-                  store.mutate((st) => { st.settings.ai.apiKey = val; }, "settings");
+                  store.updateAiConfig({ apiKey: val });
                   mState.lastFetchKey = "";
-                  if (val.length >= 8) scheduleAutoFetch();
-                  else {
+                  if (val.length >= 8) {
+                    paintModelArea();
+                    scheduleAutoFetch();
+                  } else {
                     mState.models = [];
                     mState.source = "idle";
                     mState.status = "填好 API Key 后将实时请求接口 /models 拉取真实可用模型";
                     paintModelArea();
                   }
                 },
-                onBlur: () => {
+                onBlur: (e) => {
+                  if (!e.currentTarget?.isConnected) return;
                   if (getLiveAiCfg().apiKey) triggerModelFetch({ force: false });
                 },
               }),
@@ -23686,6 +23922,7 @@ class ModalManager {
           ])
         );
         pane.appendChild(modelAreaHost);
+        mState.paintFn = paintModelArea;
         paintModelArea();
         // Auto-fetch on opening AI tab ONLY when real credentials or Ollama are present
         const liveNow = getLiveAiCfg();
@@ -27193,6 +27430,7 @@ if (typeof module !== "undefined" && module.exports && typeof require === "funct
       buildImageDragPayloads,
       AIEngine,
       AI_PROVIDER_PRESETS,
+      detectApiKeyProviderHint,
       XHS_REWRITE_ANGLES,
       buildDeepReadSiYuanMarkdown,
       ZoteroBridge,

@@ -102,6 +102,7 @@ if (typeof module !== "undefined" && module.exports && typeof require === "funct
       buildImageDragPayloads,
       AIEngine,
       AI_PROVIDER_PRESETS,
+      detectApiKeyProviderHint,
       XHS_REWRITE_ANGLES,
       buildDeepReadSiYuanMarkdown,
       ZoteroBridge,

@@ -1059,3 +1059,84 @@ test("SiYuanBridge creates, renames, and safely removes notebooks", async () => 
   assert.equal(removed, true);
   assert.equal((await bridge.lsNotebooks()).some((n) => n.id === created.id), false);
 });
+
+test("AI Engine omits broken payloadEncoding:'text' in SiYuan forwardProxy, isolates provider credentials, detects mismatched keys, and strips vault on share export", async () => {
+  const mem = {};
+  const proxyCalls = [];
+  const fakeSiYuanBridge = {
+    isSiYuan: true,
+    loadStorage: async (k) => mem[k] || null,
+    saveStorage: async (k, v) => { mem[k] = structuredClone(v); return true; },
+    post: async (url, payload) => {
+      proxyCalls.push({ url, payload });
+      if (url === "/api/network/forwardProxy" && payload.method === "POST") {
+        // Guard against the SiYuan kernel/api/network.go bug where payloadEncoding:"text" drops POST bodies!
+        assert.notEqual(payload.payloadEncoding, "text", "POST forwardProxy must NOT send payloadEncoding:'text'");
+        const parsedReq = JSON.parse(payload.payload);
+        assert.equal(parsedReq.model, "MiniMax-M4");
+        return {
+          code: 0,
+          data: {
+            status: 200,
+            body: JSON.stringify({
+              choices: [{ message: { role: "assistant", content: "OK", reasoning_content: "thinking" } }],
+            }),
+          },
+        };
+      }
+      if (url === "/api/network/forwardProxy" && payload.method === "GET") {
+        assert.notEqual(payload.payloadEncoding, "text", "GET forwardProxy should not send payloadEncoding:'text'");
+        return {
+          code: 0,
+          data: {
+            status: 200,
+            body: JSON.stringify({ data: [{ id: "MiniMax-M4" }, { id: "MiniMax-M2.7" }] }),
+          },
+        };
+      }
+      return { code: 0, data: null };
+    },
+  };
+
+  const store = new runtime.WorkbenchStore(fakeSiYuanBridge);
+  await store.init();
+  store.switchAiProvider("minimax", "https://api.minimaxi.com/v1");
+  store.updateAiConfig({ apiKey: "sk-cp-dummy-test-key-00000000", model: "MiniMax-M4" });
+
+  // 1. Switching provider isolates keys (MiniMax key must NOT bleed into Moonshot!)
+  store.switchAiProvider("moonshot", "https://api.moonshot.cn/v1");
+  assert.equal(store.state.settings.ai.provider, "moonshot");
+  assert.equal(store.state.settings.ai.apiKey, "");
+  assert.equal(store.state.settings.ai.model, "");
+
+  // 2. Switching back to MiniMax restores its saved key & model cleanly
+  store.switchAiProvider("minimax", "https://api.minimaxi.com/v1");
+  assert.equal(store.state.settings.ai.apiKey, "sk-cp-dummy-test-key-00000000");
+  assert.equal(store.state.settings.ai.model, "MiniMax-M4");
+
+  // 3. Key-prefix mismatch detection & 1-click provider correction
+  const hint = runtime.detectApiKeyProviderHint("sk-cp-dummy-test-key-00000000", "https://api.moonshot.cn/v1", "moonshot");
+  assert.ok(hint && hint.mismatch && hint.provider === "minimax");
+  assert.equal(runtime.detectApiKeyProviderHint("sk-cp-dummy-test-key-00000000", "https://api.minimaxi.com/v1", "minimax"), null);
+
+  store.switchAiProvider("moonshot", "https://api.moonshot.cn/v1");
+  store.updateAiConfig({ apiKey: "sk-cp-dummy-test-key-00000000" });
+  store.applyDetectedAiProvider("minimax", "https://api.minimaxi.com/v1");
+  assert.equal(store.state.settings.ai.provider, "minimax");
+  assert.equal(store.state.settings.ai.apiUrl, "https://api.minimaxi.com/v1");
+  assert.equal(store.state.settings.ai.providerConfigs.moonshot.apiKey, "");
+
+  // 4. SiYuan forwardProxy POST & GET succeed cleanly without payloadEncoding:'text'
+  const ai = new runtime.AIEngine(fakeSiYuanBridge, store);
+  const modelsRes = await ai.fetchAvailableModels();
+  assert.equal(modelsRes.ok, true);
+  assert.deepEqual(modelsRes.models, ["MiniMax-M4", "MiniMax-M2.7"]);
+  const connRes = await ai.testConnection();
+  assert.equal(connRes.ok, true);
+  assert.ok(proxyCalls.some((c) => c.payload.method === "POST" && !("payloadEncoding" in c.payload)));
+
+  // 5. Share template export strips BOTH active apiKey AND all providerConfigs
+  const shared = store.buildShareTemplateState();
+  assert.equal(shared.settings.ai.apiKey, "");
+  assert.deepEqual(shared.settings.ai.providerConfigs, {});
+});
