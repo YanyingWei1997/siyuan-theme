@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.6.3
+
+- Fix `✨ 测试 AI 连接` button staying stuck on `"测试中..."` (captured `e.currentTarget` before `await` + `try/finally` reset, also hardened document delete confirmation button).
+- Improve `callLLM` & `testConnection`: add hard client-side timeout (`20s` for ping / `35s` for generation), support reasoning models (`MiniMax-M4`, `deepseek-reasoner`, etc.) with `reasoning_content` & `base_resp` handling, and display exact server error messages and latency.
+
 ## 2.6.2
 
 - **Creator Studio Click-to-Zoom Lightbox**: Click any 3:4 slide card or WeChat cover image to open a full-screen high-resolution preview lightbox with `←` / `→` slide navigation, `100% 原图 / 适配屏幕` toggle, direct `复制高清图 (⌘V)`, `下载 PNG`, and `编辑此页` jump.

@@ -2223,13 +2223,26 @@ export class ModalManager {
               text: "✨ 测试 AI 连接",
               onClick: async (e) => {
                 if (testing) return;
+                const btn = e.currentTarget;
                 testing = true;
-                e.currentTarget.textContent = "测试中...";
-                const res = await this.ctx.ai.testConnection();
-                testing = false;
-                e.currentTarget.textContent = "✨ 测试 AI 连接";
-                statusEl.textContent = res.message;
-                statusEl.className = `ch-ai-test-status ${res.ok ? "is-ok" : "is-err"}`;
+                btn.disabled = true;
+                btn.textContent = "测试中...";
+                statusEl.textContent = "正在请求对话接口验证连接...";
+                statusEl.className = "ch-ai-test-status";
+                try {
+                  const res = await this.ctx.ai.testConnection();
+                  testStatus = res.message;
+                  statusEl.textContent = res.message;
+                  statusEl.className = `ch-ai-test-status ${res.ok ? "is-ok" : "is-err"}`;
+                } catch (err) {
+                  testStatus = `连接测试异常：${err?.message || err}`;
+                  statusEl.textContent = testStatus;
+                  statusEl.className = "ch-ai-test-status is-err";
+                } finally {
+                  testing = false;
+                  btn.disabled = false;
+                  btn.textContent = "✨ 测试 AI 连接";
+                }
               },
             }),
             statusEl,
@@ -4520,20 +4533,26 @@ export class ModalManager {
           text: "确认删除",
           onClick: async (e) => {
             if (deleting) return;
+            const btn = e.currentTarget;
             deleting = true;
-            e.currentTarget.textContent = "删除中...";
-            const ok = await bridge.removeDoc(doc);
-            deleting = false;
-            if (ok) {
-              if ((store.state.pinnedDocs || []).some((p) => p.id === doc.id)) {
-                store.mutate((s) => {
-                  s.pinnedDocs = (s.pinnedDocs || []).filter((p) => p.id !== doc.id);
-                }, "bookmarks");
+            btn.disabled = true;
+            btn.textContent = "删除中...";
+            try {
+              const ok = await bridge.removeDoc(doc);
+              if (ok) {
+                if ((store.state.pinnedDocs || []).some((p) => p.id === doc.id)) {
+                  store.mutate((s) => {
+                    s.pinnedDocs = (s.pinnedDocs || []).filter((p) => p.id !== doc.id);
+                  }, "bookmarks");
+                }
+                this.close();
+                if (onDeleted) await onDeleted();
+              } else {
+                btn.textContent = "确认删除";
               }
-              this.close();
-              if (onDeleted) await onDeleted();
-            } else {
-              e.currentTarget.textContent = "确认删除";
+            } finally {
+              deleting = false;
+              btn.disabled = false;
             }
           },
         }));

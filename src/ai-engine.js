@@ -435,55 +435,108 @@ export class AIEngine {
     return Boolean(cfg.enabled !== false && cfg.apiUrl && cfg.model && (cfg.apiKey || /127\.0\.0\.1|localhost/.test(cfg.apiUrl)));
   }
 
-  async callLLM(systemPrompt, userPrompt) {
+  async callLLM(systemPrompt, userPrompt, opts = {}) {
     const cfg = this.getConfig();
-    if (!this.isConfigured()) return null;
+    if (!this.isConfigured()) {
+      this._lastError = "未配置 API 地址、Key 或模型名称";
+      return null;
+    }
 
+    this._lastError = "";
+    const timeoutMs = Number(opts.timeoutMs) || 35000;
     const base = cfg.apiUrl.replace(/\/+$/, "");
     const url = /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`;
     const bodyObj = {
       model: cfg.model,
-      temperature: 0.15,
+      temperature: opts.temperature ?? 0.15,
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: userPrompt },
       ],
     };
+    if (opts.maxTokens) bodyObj.max_tokens = opts.maxTokens;
+
+    const extractApiErr = (rawBody) => {
+      try {
+        const j = typeof rawBody === "string" ? JSON.parse(rawBody) : rawBody;
+        const msg = j?.error?.message || j?.base_resp?.status_msg || j?.message || j?.msg || "";
+        return String(msg || "").trim().slice(0, 120);
+      } catch {
+        return String(rawBody || "").replace(/<[^>]+>/g, " ").trim().slice(0, 100);
+      }
+    };
+
+    const withTimeout = (promise, ms) => {
+      let timer;
+      return Promise.race([
+        promise.finally(() => clearTimeout(timer)),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`请求超时（>${Math.round(ms / 1000)}s）`)), ms);
+        }),
+      ]);
+    };
 
     try {
+      let parsed = null;
       if (this.bridge.isSiYuan) {
         const headers = [];
         if (cfg.apiKey) headers.push({ Authorization: `Bearer ${cfg.apiKey}` });
-        const proxyRes = await this.bridge.post("/api/network/forwardProxy", {
-          url,
-          method: "POST",
-          timeout: 30000,
-          contentType: "application/json",
-          headers,
-          redirect: true,
-          payload: JSON.stringify(bodyObj),
-          payloadEncoding: "text",
-          responseEncoding: "text",
-        });
+        const proxyRes = await withTimeout(
+          this.bridge.post("/api/network/forwardProxy", {
+            url,
+            method: "POST",
+            timeout: timeoutMs,
+            contentType: "application/json",
+            headers,
+            redirect: true,
+            payload: JSON.stringify(bodyObj),
+            payloadEncoding: "text",
+            responseEncoding: "text",
+          }),
+          timeoutMs + 3000
+        );
         const status = proxyRes?.data?.status;
         const bodyStr = typeof proxyRes?.data?.body === "string"
           ? proxyRes.data.body
           : JSON.stringify(proxyRes?.data?.body || "");
         if (proxyRes?.code === 0 && status >= 200 && status < 300) {
-          const parsed = JSON.parse(bodyStr);
-          return parsed?.choices?.[0]?.message?.content || "";
+          parsed = JSON.parse(bodyStr);
+        } else {
+          const detail = extractApiErr(bodyStr || proxyRes?.msg);
+          throw new Error(`HTTP ${status || proxyRes?.code || "网络错误"}${detail ? `：${detail}` : ""}`);
         }
-        throw new Error(`HTTP ${status || proxyRes?.code}: ${bodyStr.slice(0, 120)}`);
+      } else {
+        // Direct fetch in browser preview with AbortController timeout
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const headers = { "Content-Type": "application/json" };
+        if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
+        const res = await withTimeout(
+          fetch(url, { method: "POST", headers, body: JSON.stringify(bodyObj), signal: ctrl?.signal }),
+          timeoutMs
+        ).catch((err) => {
+          try { ctrl?.abort(); } catch {}
+          throw err;
+        });
+        const text = await res.text();
+        if (!res.ok) {
+          const detail = extractApiErr(text);
+          throw new Error(`HTTP ${res.status}${detail ? `：${detail}` : ""}`);
+        }
+        parsed = JSON.parse(text);
       }
 
-      // Direct fetch in browser preview
-      const headers = { "Content-Type": "application/json" };
-      if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
-      const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(bodyObj) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      return json?.choices?.[0]?.message?.content || "";
+      if (parsed?.base_resp?.status_code && parsed.base_resp.status_code !== 0) {
+        throw new Error(`接口错误 ${parsed.base_resp.status_code}：${parsed.base_resp.status_msg || "请检查模型权限或额度"}`);
+      }
+      const msg = parsed?.choices?.[0]?.message;
+      const content = typeof msg?.content === "string" ? msg.content : "";
+      if (content.trim()) return content;
+      if (opts.allowReasoningFallback && typeof msg?.reasoning_content === "string" && msg.reasoning_content.trim()) {
+        return msg.reasoning_content;
+      }
+      return content;
     } catch (err) {
+      this._lastError = err?.message || String(err || "未知网络错误");
       console.warn("[carrot-home AI] LLM call failed, falling back to local NLP:", err);
       return null;
     }
@@ -652,14 +705,24 @@ export class AIEngine {
     if (!this.isConfigured()) {
       return { ok: false, message: "请先填写 API 地址、Key 与模型名称" };
     }
-    const reply = await this.callLLM("Return ONLY valid JSON: {\"ok\": true}", "ping");
-    if (reply && safeParseJson(reply)?.ok) {
-      return { ok: true, message: "AI 接口连接成功 ✓" };
+    const cfg = this.getConfig();
+    const t0 = Date.now();
+    const reply = await this.callLLM(
+      "Reply with OK only.",
+      "ping",
+      { timeoutMs: 20000, maxTokens: 128, allowReasoningFallback: true }
+    );
+    const sec = ((Date.now() - t0) / 1000).toFixed(1);
+    if (reply && reply.trim()) {
+      return { ok: true, message: `AI 接口连接成功 ✓（${cfg.model} · ${sec}s）` };
     }
-    if (reply) {
-      return { ok: true, message: "AI 接口已连通 ✓" };
+    if (reply === "") {
+      return { ok: true, message: `AI 接口已连通 ✓（${cfg.model} · ${sec}s）` };
     }
-    return { ok: false, message: "连接失败，请检查 API 地址、Key、模型名或网络" };
+    return {
+      ok: false,
+      message: `连接失败：${this._lastError || "请检查 API 地址、Key、模型名或网络"}`,
+    };
   }
 
   /* 1. Accounting Single / Batch Parse */
