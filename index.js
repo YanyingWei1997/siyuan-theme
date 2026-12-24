@@ -5383,7 +5383,7 @@ function parseMarkdownToXhsDeck(docTitle = "", rawMarkdown = "", { authorName = 
           const t = stripInlineMdForCanvas(l.replace(/^([-*+]|\d+\.)\s+/, ""));
           if (t) bullets.push(t);
         } else if (!/^```/.test(l)) {
-          const t = stripInlineMdForCanvas(l);
+          const t = stripInlineMdForCanvas(l.replace(/^#{1,6}\s+/, ""));
           if (t) bullets.push(t);
         }
       }
@@ -19574,6 +19574,9 @@ class CreatorStudioComponent {
     this._rebuildTimer = null;
     this._host = null;
     this._allDocs = [];
+    this._lightboxEl = null;
+    this._lightboxKeyHandler = null;
+    this._lightboxZoom100 = false;
 
     this.rebuildDeckFromMarkdown();
     this.ensureAvatarLoaded();
@@ -20452,6 +20455,13 @@ class CreatorStudioComponent {
               : null,
             el("div", { className: "ch-cr-ce-acts" }, [
               el("button", {
+                className: "ch-mini-text-btn",
+                type: "button",
+                title: "点击放大查看当前页高清大图（支持 ← / → 翻页）",
+                text: "放大预览",
+                onClick: () => this.openImageLightbox({ kind: "card", index: this.activeCardIdx }),
+              }),
+              el("button", {
                 className: "ch-mini-text-btn is-accent",
                 type: "button",
                 text: "复制本页图",
@@ -20530,8 +20540,16 @@ class CreatorStudioComponent {
           className: "ch-cr-card-img",
           src: rendered.dataUrl,
           alt: rendered.filename,
-          title: "按住可直接拖出图片，或点击下方「复制图」后 ⌘V 粘贴",
+          title: "点击放大查看高清大图 · 按住可直接拖出图片",
           "data-card-idx": String(idx),
+          onClick: (e) => {
+            e.stopPropagation();
+            if (this.activeCardIdx !== idx) {
+              this.activeCardIdx = idx;
+              this.paintPreviewPane();
+            }
+            this.openImageLightbox({ kind: "card", index: idx });
+          },
         });
         attachNativeImageDrag(imgNode, () => this._cardRenderCache.get(idx));
 
@@ -20548,7 +20566,7 @@ class CreatorStudioComponent {
         }, [
           el("div", { className: "ch-cr-canvas-frame" }, [
             imgNode,
-            el("span", { className: "ch-cr-drag-pill", text: "按住拖出" }),
+            el("span", { className: "ch-cr-drag-pill", text: "点击放大 · 按住拖出" }),
           ]),
           el("div", { className: "ch-cr-tile-foot" }, [
             el("span", {
@@ -20659,7 +20677,8 @@ class CreatorStudioComponent {
     const coverImg = el("img", {
       className: `ch-cr-cover-canvas ch-cr-cover-img ${ratio === "1:1" ? "is-square" : ""}`,
       alt: "公众号封面预览",
-      title: "按住可直接拖出封面图，或点上方「复制封面图」后 ⌘V 粘贴",
+      title: "点击放大查看高清封面 · 按住可直接拖出图片",
+      onClick: () => this.openImageLightbox({ kind: "cover" }),
     });
     const paintCover = () => {
       renderWeChatCoverCanvas(coverCanvas, {
@@ -20706,10 +20725,243 @@ class CreatorStudioComponent {
       el("div", { className: "ch-cr-cover-stage" }, [
         el("div", { className: "ch-cr-cover-wrap" }, [
           coverImg,
-          el("span", { className: "ch-cr-drag-pill", text: "按住拖出封面 · 或点上方复制图 ⌘V 粘贴" }),
+          el("span", { className: "ch-cr-drag-pill", text: "点击放大 · 按住拖出封面" }),
         ]),
       ])
     );
+  }
+
+  closeImageLightbox() {
+    if (this._lightboxKeyHandler) {
+      window.removeEventListener("keydown", this._lightboxKeyHandler);
+      this._lightboxKeyHandler = null;
+    }
+    if (this._lightboxEl) {
+      this._lightboxEl.remove();
+      this._lightboxEl = null;
+    }
+    this._lightboxZoom100 = false;
+  }
+
+  openImageLightbox({ kind = "card", index = 0 } = {}) {
+    this.closeImageLightbox();
+    const mountRoot = this._host?.closest(".ch-root") || this._host || document.body;
+    let curIdx = Math.max(0, Math.min(index, Math.max(0, this.cards.length - 1)));
+    this._lightboxZoom100 = false;
+
+    const backdrop = el("div", {
+      className: "ch-cr-lightbox-backdrop",
+      onClick: (e) => {
+        if (e.target === backdrop) this.closeImageLightbox();
+      },
+    });
+    this._lightboxEl = backdrop;
+
+    const paintLightbox = () => {
+      backdrop.innerHTML = "";
+      const isCard = kind === "card";
+      let dataUrl = "";
+      let filename = "";
+      let titleText = "";
+      let dimText = "";
+
+      if (isCard) {
+        const rendered = this._cardRenderCache.get(curIdx) || this.renderCardOffscreen(curIdx);
+        if (!rendered) { this.closeImageLightbox(); return; }
+        dataUrl = rendered.dataUrl;
+        filename = rendered.filename;
+        const card = this.cards[curIdx];
+        const typeLbl = card?.type === "cover"
+          ? "封面"
+          : card?.type === "outro"
+            ? "尾页"
+            : (XHS_LAYOUT_OPTIONS.find((o) => o.key === card?.layout)?.label || "内容");
+        titleText = `P${curIdx + 1} / ${this.cards.length} · ${typeLbl}`;
+        dimText = "1080 × 1440";
+      } else {
+        const ratio = this.getCreatorState().coverRatio || "2.35:1";
+        dataUrl = this._coverDataUrl;
+        filename = this._coverFilename || "wechat_cover.png";
+        titleText = `公众号封面 · ${ratio === "1:1" ? "次条方图 1:1" : "头条横版 2.35:1"}`;
+        dimText = ratio === "1:1" ? "1080 × 1080" : "1800 × 766";
+      }
+
+      const bigImg = el("img", {
+        className: `ch-cr-lb-img ${this._lightboxZoom100 ? "is-actual" : ""}`,
+        src: dataUrl,
+        alt: filename,
+        title: this._lightboxZoom100 ? "点击恢复适配屏幕（按住可拖出图片）" : "点击切换 100% 原图细节（按住可拖出图片）",
+        onClick: (e) => {
+          e.stopPropagation();
+          this._lightboxZoom100 = !this._lightboxZoom100;
+          paintLightbox();
+        },
+      });
+      attachNativeImageDrag(bigImg, () => ({ filename, dataUrl }));
+
+      const topBar = el("div", {
+        className: "ch-cr-lb-topbar",
+        onClick: (e) => e.stopPropagation(),
+      }, [
+        el("div", { className: "ch-cr-lb-title-group" }, [
+          el("strong", { text: titleText }),
+          el("span", { className: "ch-cr-lb-dim", text: dimText }),
+        ]),
+        el("div", { className: "ch-cr-lb-acts" }, [
+          el("button", {
+            className: `ch-cr-lb-btn ${this._lightboxZoom100 ? "is-active" : ""}`,
+            type: "button",
+            text: this._lightboxZoom100 ? "适配屏幕" : "100% 原图",
+            onClick: () => {
+              this._lightboxZoom100 = !this._lightboxZoom100;
+              paintLightbox();
+            },
+          }),
+          el("button", {
+            className: "ch-cr-lb-btn is-primary",
+            type: "button",
+            text: "复制高清图 (⌘V)",
+            onClick: async (e) => {
+              const btn = e.currentTarget;
+              if (isCard) {
+                await this.copySingleCardImage(curIdx, btn);
+              } else {
+                await this.copyWeChatCoverImage(btn);
+              }
+            },
+          }),
+          el("button", {
+            className: "ch-cr-lb-btn",
+            type: "button",
+            text: "下载 PNG",
+            onClick: () => {
+              if (isCard) this.downloadSingleCard(curIdx);
+              else this.downloadWeChatCover();
+            },
+          }),
+          isCard
+            ? el("button", {
+                className: "ch-cr-lb-btn",
+                type: "button",
+                text: "编辑此页",
+                onClick: () => {
+                  this.activeCardIdx = curIdx;
+                  this.closeImageLightbox();
+                  this.paintPreviewPane();
+                  this.previewPaneEl?.querySelector(".ch-cr-card-editor input")?.focus();
+                },
+              })
+            : null,
+          el("button", {
+            className: "ch-cr-lb-close",
+            type: "button",
+            title: "关闭预览 (Esc)",
+            html: ICONS.close,
+            onClick: () => this.closeImageLightbox(),
+          }),
+        ]),
+      ]);
+
+      const stageChildren = [];
+      if (isCard && this.cards.length > 1) {
+        stageChildren.push(
+          el("button", {
+            className: "ch-cr-lb-nav is-prev",
+            type: "button",
+            title: "上一张 (←)",
+            html: ICONS.chevronLeft,
+            onClick: (e) => {
+              e.stopPropagation();
+              curIdx = (curIdx - 1 + this.cards.length) % this.cards.length;
+              this.activeCardIdx = curIdx;
+              this._lightboxZoom100 = false;
+              paintLightbox();
+            },
+          })
+        );
+      }
+
+      stageChildren.push(
+        el("div", {
+          className: `ch-cr-lb-img-scroll ${this._lightboxZoom100 ? "is-actual" : ""}`,
+          onClick: (e) => {
+            if (e.target === e.currentTarget) this.closeImageLightbox();
+          },
+        }, [bigImg])
+      );
+
+      if (isCard && this.cards.length > 1) {
+        stageChildren.push(
+          el("button", {
+            className: "ch-cr-lb-nav is-next",
+            type: "button",
+            title: "下一张 (→)",
+            html: ICONS.chevronRight,
+            onClick: (e) => {
+              e.stopPropagation();
+              curIdx = (curIdx + 1) % this.cards.length;
+              this.activeCardIdx = curIdx;
+              this._lightboxZoom100 = false;
+              paintLightbox();
+            },
+          })
+        );
+      }
+
+      const stage = el("div", {
+        className: "ch-cr-lb-stage",
+        onClick: (e) => {
+          if (e.target === stage) this.closeImageLightbox();
+        },
+      }, stageChildren);
+
+      const shellChildren = [topBar, stage];
+      if (isCard && this.cards.length > 1) {
+        shellChildren.push(
+          el("div", {
+            className: "ch-cr-lb-dots",
+            onClick: (e) => e.stopPropagation(),
+          }, this.cards.map((_, i) =>
+            el("button", {
+              className: `ch-cr-lb-dot ${i === curIdx ? "is-active" : ""}`,
+              type: "button",
+              text: `P${i + 1}`,
+              onClick: () => {
+                curIdx = i;
+                this.activeCardIdx = curIdx;
+                this._lightboxZoom100 = false;
+                paintLightbox();
+              },
+            })
+          ))
+        );
+      }
+
+      backdrop.appendChild(el("div", { className: "ch-cr-lb-shell" }, shellChildren));
+    };
+
+    this._lightboxKeyHandler = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        this.closeImageLightbox();
+      } else if (kind === "card" && this.cards.length > 1 && e.key === "ArrowLeft") {
+        e.preventDefault();
+        curIdx = (curIdx - 1 + this.cards.length) % this.cards.length;
+        this.activeCardIdx = curIdx;
+        this._lightboxZoom100 = false;
+        paintLightbox();
+      } else if (kind === "card" && this.cards.length > 1 && e.key === "ArrowRight") {
+        e.preventDefault();
+        curIdx = (curIdx + 1) % this.cards.length;
+        this.activeCardIdx = curIdx;
+        this._lightboxZoom100 = false;
+        paintLightbox();
+      }
+    };
+    window.addEventListener("keydown", this._lightboxKeyHandler);
+
+    paintLightbox();
+    mountRoot.appendChild(backdrop);
   }
 
   repaintSingleCanvas(idx) {

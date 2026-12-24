@@ -469,7 +469,7 @@ export function parseMarkdownToXhsDeck(docTitle = "", rawMarkdown = "", { author
           const t = stripInlineMdForCanvas(l.replace(/^([-*+]|\d+\.)\s+/, ""));
           if (t) bullets.push(t);
         } else if (!/^```/.test(l)) {
-          const t = stripInlineMdForCanvas(l);
+          const t = stripInlineMdForCanvas(l.replace(/^#{1,6}\s+/, ""));
           if (t) bullets.push(t);
         }
       }

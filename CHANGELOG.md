@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.6.2
+
+- **Creator Studio Click-to-Zoom Lightbox**: Click any 3:4 slide card or WeChat cover image to open a full-screen high-resolution preview lightbox with `←` / `→` slide navigation, `100% 原图 / 适配屏幕` toggle, direct `复制高清图 (⌘V)`, `下载 PNG`, and `编辑此页` jump.
+- Strip stray `#` / `##` heading markers cleanly when multiple headings appear inside a manually split (`---`) slide segment.
+
 ## 2.6.1
 
 - Add direct **`+ 新建本子` (Create New Notebook)** entry in `我的本子` banner, Overview `我的笔记本` header, and top bar `+ 新建 ▾` menu, with built-in book-spine color picker, optional subtitle, pin-to-top toggle, and optional starter document creation.

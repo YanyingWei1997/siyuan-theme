@@ -9055,7 +9055,7 @@ html[data-theme-mode="dark"] .ch-floating-home-btn {
   height: 100%;
   display: block;
   object-fit: cover;
-  cursor: grab;
+  cursor: zoom-in;
   -webkit-user-drag: element;
 }
 
@@ -9148,8 +9148,232 @@ html[data-theme-mode="dark"] .ch-floating-home-btn {
 }
 
 .ch-cr-cover-img {
-  cursor: grab;
+  cursor: zoom-in;
   -webkit-user-drag: element;
+}
+
+/* Creator Studio Click-to-Zoom Lightbox (100% .ch- scoped) */
+.ch-cr-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9998;
+  background: rgba(18, 18, 17, 0.82);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px 24px;
+}
+
+.ch-cr-lb-shell {
+  width: 100%;
+  height: 100%;
+  max-width: 1220px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ch-cr-lb-topbar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  background: rgba(30, 30, 28, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f7f6f2;
+  flex-shrink: 0;
+}
+
+.ch-cr-lb-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+}
+
+.ch-cr-lb-dim {
+  font-family: var(--ch-font-num);
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.ch-cr-lb-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ch-cr-lb-btn {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.1);
+  color: #f7f6f2 !important;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.ch-cr-lb-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.ch-cr-lb-btn.is-active {
+  background: rgba(255, 255, 255, 0.26);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.ch-cr-lb-btn.is-primary {
+  background: var(--ch-accent);
+  border-color: var(--ch-accent);
+  color: #ffffff !important;
+}
+
+.ch-cr-lb-btn.is-primary:hover {
+  filter: brightness(1.08);
+}
+
+.ch-cr-lb-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ch-cr-lb-close svg,
+.ch-cr-lb-nav svg {
+  width: 18px;
+  height: 18px;
+  stroke: #ffffff;
+  color: #ffffff;
+}
+
+.ch-cr-lb-close:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.ch-cr-lb-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ch-cr-lb-img-scroll {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 0 56px;
+  box-sizing: border-box;
+}
+
+.ch-cr-lb-img-scroll.is-actual {
+  overflow: auto;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 8px 56px;
+}
+
+.ch-cr-lb-img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  border-radius: 12px;
+  box-shadow: 0 18px 54px rgba(0, 0, 0, 0.45);
+  cursor: zoom-in;
+  -webkit-user-drag: element;
+  display: block;
+}
+
+.ch-cr-lb-img.is-actual {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+}
+
+.ch-cr-lb-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  background: rgba(34, 34, 32, 0.86);
+  color: #ffffff !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 2;
+  transition: background 0.14s ease, transform 0.14s ease;
+}
+
+.ch-cr-lb-nav:hover {
+  background: rgba(255, 255, 255, 0.24);
+  transform: translateY(-50%) scale(1.06);
+}
+
+.ch-cr-lb-nav.is-prev { left: 6px; }
+.ch-cr-lb-nav.is-next { right: 6px; }
+
+.ch-cr-lb-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(30, 30, 28, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  flex-shrink: 0;
+}
+
+.ch-cr-lb-dot {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.84) !important;
+  font-family: var(--ch-font-num);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ch-cr-lb-dot:hover {
+  color: #ffffff !important;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.ch-cr-lb-dot.is-active {
+  background: var(--ch-accent);
+  color: #ffffff !important;
 }
 
 /* Embedded 12×8 Theme & Markdown Style Switcher (Claude Desktop clean stone card) */
