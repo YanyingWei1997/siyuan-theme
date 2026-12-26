@@ -1328,3 +1328,54 @@ test("prepareComplexArticleForAI compacts long code/images, covers tail of 20k+ 
   assert.equal(res.deck.cards.length, 4);
   assert.ok(res.deck.outline && res.deck.outline.sections.length === 2);
 });
+
+test("SiYuanBridge tombstone filters stale SQLite rows immediately after doc/notebook deletion", async () => {
+  const bridge = new runtime.SiYuanBridge({ loadData: async () => null, saveData: async () => {} }, { showMessage: () => {} });
+  bridge.isSiYuan = true;
+
+  // Simulate SiYuan's real async SQLite lag: removeDocByID returns code:0 immediately,
+  // yet /api/query/sql still returns the deleted doc & its child doc for ~500ms!
+  const sqlStmts = [];
+  bridge.post = async (url, payload) => {
+    if (url === "/api/filetree/removeDocByID") return { code: 0, data: null };
+    if (url === "/api/notebook/removeNotebook") return { code: 0, data: null };
+    if (url === "/api/notebook/lsNotebooks") {
+      return {
+        code: 0,
+        data: {
+          notebooks: [
+            { id: "nb-1", name: "测试本子", closed: false },
+            { id: "nb-del", name: "已删本子", closed: false },
+          ],
+        },
+      };
+    }
+    if (url === "/api/query/sql") {
+      sqlStmts.push(payload.stmt);
+      return {
+        code: 0,
+        data: [
+          { id: "doc-deleted", box: "nb-1", content: "刚删除的文档", hpath: "/刚删除的文档", path: "/doc-deleted.sy", updated: "20261226160000" },
+          { id: "doc-child", box: "nb-1", content: "下级子文档", hpath: "/刚删除的文档/下级子文档", path: "/doc-deleted/doc-child.sy", updated: "20261226155000" },
+          { id: "doc-alive", box: "nb-1", content: "保留的文档", hpath: "/保留的文档", path: "/doc-alive.sy", updated: "20261226154000" },
+        ],
+      };
+    }
+    return { code: 0, data: null };
+  };
+
+  const ok = await bridge.removeDoc({ id: "doc-deleted", box: "nb-1", content: "刚删除的文档", hpath: "/刚删除的文档" });
+  assert.equal(ok, true);
+
+  // Even when stale SQLite still returns all 3 rows, bridge must filter out both deleted parent & child AND emit NOT IN SQL!
+  const docs = await bridge.queryNotebookDocs("nb-1", "", 100);
+  assert.equal(docs.length, 1);
+  assert.equal(docs[0].id, "doc-alive");
+  assert.ok(sqlStmts.some((s) => s.includes("NOT IN ('doc-deleted')")), "SQL query should exclude tombstoned doc ID");
+
+  // Deleting a notebook also immediately hides it from lsNotebooks even if lsNotebooks lags
+  const nbOk = await bridge.removeNotebook("nb-del");
+  assert.equal(nbOk, true);
+  const nbs = await bridge.lsNotebooks();
+  assert.equal(nbs.some((n) => n.id === "nb-del"), false);
+});

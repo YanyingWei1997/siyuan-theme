@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.6.9
+
+- **Instant Refresh After Deleting Docs / Notebooks (`删除后 0ms 立即刷新`)**:
+  - Added synchronous optimistic removal in `NotebookWorkspaceComponent` & `CarrotHomeWorkbench` so deleted documents (including child documents) and deleted notebooks vanish immediately from the list, sidebar counts, recent docs, and literature views the instant confirmation succeeds.
+  - Added a 12-second bridge tombstone filter (`_deletedDocs` / `_deletedNotebooks` + `NOT IN` SQL clause) in `SiYuanBridge` so SiYuan's asynchronous SQLite index lag (`removeDocByID` flushing in background) can never resurrect a just-deleted document on immediate refresh, paired with a quiet background sync after ~950ms and a monotonic load-sequence guard against out-of-order reloads.
+
 ## 2.6.8
 
 - **Complex & Long-Article Two-Stage AI Engine (`复杂长文深度解析引擎`)**:

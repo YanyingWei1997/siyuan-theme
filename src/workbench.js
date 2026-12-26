@@ -140,12 +140,9 @@ export class CarrotHomeWorkbench {
         self.modals.openDeleteNotebookConfirmModal(nb, {
           docCount: resolvedCount,
           onDeleted: async () => {
-            self.notebookWsComp.invalidateCache(nb?.id || "");
-            if (self.notebookWsComp.activeNotebookId === nb?.id) {
-              self.notebookWsComp.activeNotebookId = "";
-              self.notebookWsComp.currentHpath = "";
-            }
+            self.applyOptimisticNotebookRemoval(nb?.id || "");
             await self.refreshSiYuanData();
+            self.schedulePostMutationSync();
           },
         });
       },
@@ -172,8 +169,10 @@ export class CarrotHomeWorkbench {
               segs.pop();
               self.notebookWsComp.currentHpath = segs.length ? `/${segs.join("/")}` : "";
             }
-            self.notebookWsComp.invalidateCache();
+            // Instant 0ms optimistic removal so deleted doc disappears immediately despite SiYuan SQLite index lag!
+            self.applyOptimisticDocRemoval(doc);
             await self.refreshSiYuanData();
+            self.schedulePostMutationSync();
             if (opts.onDeleted) await opts.onDeleted();
           },
         });
@@ -332,6 +331,10 @@ export class CarrotHomeWorkbench {
   }
 
   destroy() {
+    if (this._postMutationSyncTimer) {
+      clearTimeout(this._postMutationSyncTimer);
+      this._postMutationSyncTimer = null;
+    }
     document.removeEventListener("click", this._onDocClick);
     window.removeEventListener("carrot-home-toast", this._onToastEvent);
     window.removeEventListener("keydown", this._onKeydown);
@@ -441,6 +444,67 @@ export class CarrotHomeWorkbench {
     this.renderSidebar();
     this.renderHeader();
     this.renderActiveWorkspace();
+  }
+
+  applyOptimisticDocRemoval(doc) {
+    if (!doc?.id) return;
+    const id = doc.id;
+    const box = doc.box || "";
+    const hpath = String(doc.hpath || "");
+    const prefix = hpath ? `${hpath}/` : "";
+    const isGone = (item) =>
+      Boolean(item) && (item.id === id || (prefix && (!box || item.box === box) && String(item.hpath || "").startsWith(prefix)));
+
+    const removedFromCache = this.notebookWsComp.removeDocFromCache(doc);
+    const decrement = Math.max(1, removedFromCache);
+
+    this.notebooksOverview = (this.notebooksOverview || []).map((nb) => {
+      if (box && nb.id !== box) return nb;
+      const nextRecent = (nb.recentDocs || []).filter((d) => !isGone(d));
+      const hitRecent = nextRecent.length !== (nb.recentDocs || []).length;
+      if (!box && !hitRecent) return nb;
+      return {
+        ...nb,
+        docCount: Math.max(0, Number(nb.docCount || 0) - decrement),
+        recentDocs: nextRecent,
+      };
+    });
+    this.notebooks = this.notebooksOverview;
+    this.ctx.notebooks = this.notebooks;
+    this.ctx.notebooksOverview = this.notebooksOverview;
+    this.recentDocs = (this.recentDocs || []).filter((d) => !isGone(d));
+    this.literatureDocs = (this.literatureDocs || []).filter((d) => !isGone(d));
+    this.renderSidebar();
+    this.renderHeader();
+    if ((this.store.state.activeWorkspaceTab || "overview") !== "notebooks") {
+      this.renderActiveWorkspace();
+    }
+  }
+
+  applyOptimisticNotebookRemoval(nbId) {
+    if (!nbId) return;
+    this.notebookWsComp.invalidateCache(nbId);
+    if (this.notebookWsComp.activeNotebookId === nbId) {
+      this.notebookWsComp.activeNotebookId = "";
+      this.notebookWsComp.currentHpath = "";
+    }
+    this.notebooksOverview = (this.notebooksOverview || []).filter((n) => n.id !== nbId);
+    this.notebooks = this.notebooksOverview;
+    this.ctx.notebooks = this.notebooks;
+    this.ctx.notebooksOverview = this.notebooksOverview;
+    this.recentDocs = (this.recentDocs || []).filter((d) => d.box !== nbId);
+    this.literatureDocs = (this.literatureDocs || []).filter((d) => d.box !== nbId);
+    this.renderSidebar();
+    this.renderHeader();
+    this.renderActiveWorkspace();
+  }
+
+  schedulePostMutationSync(delayMs = 950) {
+    if (this._postMutationSyncTimer) clearTimeout(this._postMutationSyncTimer);
+    this._postMutationSyncTimer = setTimeout(() => {
+      this._postMutationSyncTimer = null;
+      this.refreshSiYuanData().catch(() => {});
+    }, delayMs);
   }
 
   async refreshLiteratureDocs() {

@@ -105,6 +105,7 @@ export class NotebookWorkspaceComponent {
     this.docsCache = new Map(); // nbId -> docs[]
     this.hostContainer = null;
     this.onStateSync = null;
+    this._loadSeq = 0;
   }
 
   getActiveDocs() {
@@ -114,6 +115,34 @@ export class NotebookWorkspaceComponent {
   invalidateCache(nbId = "") {
     if (nbId) this.docsCache.delete(nbId);
     else this.docsCache.clear();
+  }
+
+  removeDocFromCache(doc) {
+    if (!doc?.id) return 0;
+    const id = doc.id;
+    const box = doc.box || "";
+    const hpath = String(doc.hpath || "");
+    const prefix = hpath ? `${hpath}/` : "";
+    let removedTotal = 0;
+
+    for (const [nbId, list] of this.docsCache.entries()) {
+      if (box && nbId !== box) continue;
+      const before = list.length;
+      const next = list.filter((d) => {
+        if (d.id === id) return false;
+        if (prefix && String(d.hpath || "").startsWith(prefix)) return false;
+        return true;
+      });
+      if (next.length !== before) {
+        removedTotal += before - next.length;
+        this.docsCache.set(nbId, next);
+      }
+    }
+    this.selectedIds.delete(id);
+    if (this.hostContainer && this.hostContainer.isConnected) {
+      this.paint(this.hostContainer);
+    }
+    return removedTotal;
   }
 
   async selectNotebook(nbId, { hpath = "", forceReload = false } = {}) {
@@ -129,9 +158,11 @@ export class NotebookWorkspaceComponent {
     }
 
     if (forceReload || !this.docsCache.has(nbId)) {
+      const seq = ++this._loadSeq;
       this.loading = true;
       if (this.hostContainer) this.paint(this.hostContainer);
       const docs = await this.ctx.bridge.queryNotebookDocs(nbId, "", 300);
+      if (seq !== this._loadSeq) return;
       this.docsCache.set(nbId, docs);
       this.loading = false;
     }
@@ -168,10 +199,13 @@ export class NotebookWorkspaceComponent {
     }
 
     if (!this.docsCache.has(this.activeNotebookId)) {
+      const seq = ++this._loadSeq;
+      const targetNbId = this.activeNotebookId;
       this.loading = true;
       this.paint(container);
-      const docs = await this.ctx.bridge.queryNotebookDocs(this.activeNotebookId, "", 300);
-      this.docsCache.set(this.activeNotebookId, docs);
+      const docs = await this.ctx.bridge.queryNotebookDocs(targetNbId, "", 300);
+      if (seq !== this._loadSeq || this.hostContainer !== container) return;
+      this.docsCache.set(targetNbId, docs);
       this.loading = false;
     }
 

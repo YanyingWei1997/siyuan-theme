@@ -250,6 +250,80 @@ export class SiYuanBridge {
     this.isSiYuan = Boolean(plugin && typeof fetch === "function" && typeof window !== "undefined" && (window.siyuan || siyuanApi));
     this.mock = this.isSiYuan ? null : getPreviewMockData();
     this._notebookMap = new Map();
+    // Short-TTL tombstones prevent SiYuan's async SQLite index lag (~150-800ms) from resurrecting just-deleted docs/notebooks
+    this._deletedDocs = new Map(); // id -> { box, hpath, expiresAt }
+    this._deletedNotebooks = new Map(); // nbId -> expiresAt
+  }
+
+  _pruneTombstones() {
+    const now = Date.now();
+    for (const [k, v] of this._deletedDocs.entries()) {
+      if (!v || v.expiresAt <= now) this._deletedDocs.delete(k);
+    }
+    for (const [k, exp] of this._deletedNotebooks.entries()) {
+      if (!exp || exp <= now) this._deletedNotebooks.delete(k);
+    }
+  }
+
+  markDocDeleted(doc, ttlMs = 12000) {
+    const id = typeof doc === "string" ? doc : doc?.id;
+    if (!id) return;
+    this._deletedDocs.set(id, {
+      box: typeof doc === "object" ? (doc.box || "") : "",
+      hpath: typeof doc === "object" ? (doc.hpath || "") : "",
+      expiresAt: Date.now() + ttlMs,
+    });
+  }
+
+  markNotebookDeleted(nbId, ttlMs = 12000) {
+    if (!nbId) return;
+    this._deletedNotebooks.set(nbId, Date.now() + ttlMs);
+  }
+
+  isNotebookTombstoned(nbId) {
+    this._pruneTombstones();
+    return Boolean(nbId && this._deletedNotebooks.has(nbId));
+  }
+
+  isDocTombstoned(row) {
+    this._pruneTombstones();
+    if (!row) return false;
+    const id = row.id || row.docId || "";
+    const rootId = row.root_id || "";
+    const box = row.box || "";
+    const hpath = String(row.hpath || "");
+    if (box && this._deletedNotebooks.has(box)) return true;
+    if ((id && this._deletedDocs.has(id)) || (rootId && this._deletedDocs.has(rootId))) return true;
+    for (const tomb of this._deletedDocs.values()) {
+      if (tomb.hpath && (!tomb.box || tomb.box === box) && (hpath === tomb.hpath || hpath.startsWith(`${tomb.hpath}/`))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  buildTombstoneSqlFilter() {
+    this._pruneTombstones();
+    const parts = [];
+    if (this._deletedDocs.size) {
+      const ids = [...this._deletedDocs.keys()].map((id) => `'${escapeSql(id)}'`).join(", ");
+      parts.push(`AND id NOT IN (${ids}) AND root_id NOT IN (${ids})`);
+      for (const tomb of this._deletedDocs.values()) {
+        if (tomb.hpath) {
+          const escPath = escapeSql(tomb.hpath);
+          if (tomb.box) {
+            parts.push(`AND NOT (box = '${escapeSql(tomb.box)}' AND (hpath = '${escPath}' OR hpath LIKE '${escPath}/%'))`);
+          } else {
+            parts.push(`AND NOT (hpath = '${escPath}' OR hpath LIKE '${escPath}/%')`);
+          }
+        }
+      }
+    }
+    if (this._deletedNotebooks.size) {
+      const boxes = [...this._deletedNotebooks.keys()].map((b) => `'${escapeSql(b)}'`).join(", ");
+      parts.push(`AND box NOT IN (${boxes})`);
+    }
+    return parts.join(" ");
   }
 
   getThemeMode() {
@@ -332,10 +406,11 @@ export class SiYuanBridge {
 
   async lsAllNotebooks() {
     if (!this.isSiYuan) {
-      return this.mock.notebooks;
+      return this.mock.notebooks.filter((nb) => !this.isNotebookTombstoned(nb.id));
     }
     const res = await this.post("/api/notebook/lsNotebooks", {});
-    return Array.isArray(res?.data?.notebooks) ? res.data.notebooks : [];
+    const list = Array.isArray(res?.data?.notebooks) ? res.data.notebooks : [];
+    return list.filter((nb) => !this.isNotebookTombstoned(nb.id));
   }
 
   async lsNotebooks() {
@@ -437,9 +512,10 @@ export class SiYuanBridge {
       }));
     }
     const whereBox = boxId ? `AND box = '${escapeSql(boxId)}'` : "";
-    const sql = `SELECT id, box, content, hpath, path, updated, ial FROM blocks WHERE type = 'd' ${whereBox} ORDER BY updated DESC LIMIT ${Number(limit) || 16}`;
+    const tombSql = this.buildTombstoneSqlFilter();
+    const sql = `SELECT id, box, content, hpath, path, updated, ial FROM blocks WHERE type = 'd' ${whereBox} ${tombSql} ORDER BY updated DESC LIMIT ${Number(limit) || 16}`;
     const res = await this.post("/api/query/sql", { stmt: sql });
-    const rows = Array.isArray(res?.data) ? res.data : [];
+    const rows = (Array.isArray(res?.data) ? res.data : []).filter((r) => !this.isDocTombstoned(r));
     return rows.map((r) => ({
       id: r.id,
       box: r.box,
@@ -457,15 +533,16 @@ export class SiYuanBridge {
     if (!this.isSiYuan) {
       const lower = q.toLowerCase();
       return this.mock.docs
-        .filter((d) => (!boxId || d.box === boxId) && (!lower || d.content.toLowerCase().includes(lower)))
+        .filter((d) => !this.isDocTombstoned(d) && (!boxId || d.box === boxId) && (!lower || d.content.toLowerCase().includes(lower)))
         .slice(0, limit)
         .map((d) => ({ ...d, notebookName: this.getNotebookName(d.box) }));
     }
     const whereBox = boxId ? `AND box = '${escapeSql(boxId)}'` : "";
     const whereQ = q ? `AND (content LIKE '%${escapeSql(q)}%' OR hpath LIKE '%${escapeSql(q)}%')` : "";
-    const sql = `SELECT id, box, content, hpath, path, updated, ial FROM blocks WHERE type = 'd' ${whereBox} ${whereQ} ORDER BY updated DESC LIMIT ${Number(limit) || 100}`;
+    const tombSql = this.buildTombstoneSqlFilter();
+    const sql = `SELECT id, box, content, hpath, path, updated, ial FROM blocks WHERE type = 'd' ${whereBox} ${whereQ} ${tombSql} ORDER BY updated DESC LIMIT ${Number(limit) || 100}`;
     const res = await this.post("/api/query/sql", { stmt: sql });
-    const rows = Array.isArray(res?.data) ? res.data : [];
+    const rows = (Array.isArray(res?.data) ? res.data : []).filter((r) => !this.isDocTombstoned(r));
     return rows.map((r) => ({
       id: r.id,
       box: r.box,
@@ -503,12 +580,13 @@ export class SiYuanBridge {
       });
     }
 
+    const tombSql = this.buildTombstoneSqlFilter();
     const [statsRes, recentRes] = await Promise.all([
       this.post("/api/query/sql", {
-        stmt: `SELECT box, COUNT(*) AS cnt, MAX(updated) AS last_upd FROM blocks WHERE type = 'd' GROUP BY box`,
+        stmt: `SELECT box, COUNT(*) AS cnt, MAX(updated) AS last_upd FROM blocks WHERE type = 'd' ${tombSql} GROUP BY box`,
       }),
       this.post("/api/query/sql", {
-        stmt: `SELECT id, box, content, hpath, updated FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT 180`,
+        stmt: `SELECT id, box, content, hpath, updated FROM blocks WHERE type = 'd' ${tombSql} ORDER BY updated DESC LIMIT 180`,
       }),
     ]);
 
@@ -521,7 +599,7 @@ export class SiYuanBridge {
     }
 
     const recentMap = new Map();
-    for (const r of Array.isArray(recentRes?.data) ? recentRes.data : []) {
+    for (const r of (Array.isArray(recentRes?.data) ? recentRes.data : []).filter((row) => !this.isDocTombstoned(row))) {
       const list = recentMap.get(r.box) || [];
       if (list.length < recentPerBox) {
         list.push({
@@ -625,9 +703,10 @@ export class SiYuanBridge {
         .map((d) => ({ ...d, notebookName: this.getNotebookName(d.box) }));
     }
     const safe = escapeSql(q);
-    const sql = `SELECT id, box, content, hpath, updated, type, root_id FROM blocks WHERE (type = 'd' AND (content LIKE '%${safe}%' OR hpath LIKE '%${safe}%')) OR (type IN ('p', 'h') AND content LIKE '%${safe}%') ORDER BY CASE WHEN type = 'd' THEN 0 ELSE 1 END, updated DESC LIMIT ${Number(limit) || 16}`;
+    const tombSql = this.buildTombstoneSqlFilter();
+    const sql = `SELECT id, box, content, hpath, updated, type, root_id FROM blocks WHERE ((type = 'd' AND (content LIKE '%${safe}%' OR hpath LIKE '%${safe}%')) OR (type IN ('p', 'h') AND content LIKE '%${safe}%')) ${tombSql} ORDER BY CASE WHEN type = 'd' THEN 0 ELSE 1 END, updated DESC LIMIT ${Number(limit) || 16}`;
     const res = await this.post("/api/query/sql", { stmt: sql });
-    const rows = Array.isArray(res?.data) ? res.data : [];
+    const rows = (Array.isArray(res?.data) ? res.data : []).filter((r) => !this.isDocTombstoned(r));
     const seen = new Set();
     const out = [];
     for (const r of rows) {
@@ -780,6 +859,7 @@ export class SiYuanBridge {
       res = await this.post("/api/filetree/removeDoc", { notebook: doc.box, path: doc.path });
     }
     if (res?.code === 0) {
+      this.markDocDeleted(doc);
       this.notify(`已删除文档「${title}」（可在思源数据历史中恢复）`);
       return true;
     }
@@ -842,6 +922,7 @@ export class SiYuanBridge {
     }
     const res = await this.post("/api/notebook/removeNotebook", { notebook: notebookId });
     if (res?.code === 0) {
+      this.markNotebookDeleted(notebookId);
       this._notebooksCache = null;
       return true;
     }
