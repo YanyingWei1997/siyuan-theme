@@ -1481,3 +1481,30 @@ test("Multi-task AI/local batch parser splits numbered, multi-line & multi-claus
   assert.equal(parsed.items[0].priority, "high");
   assert.equal(parsed.items[1].dueDate, "2027-01-01");
 });
+
+test("SiYuanBridge live-mode (isSiYuan:true) queries execute cleanly without ReferenceErrors", async () => {
+  const bridge = new runtime.SiYuanBridge({ loadData: async () => null, saveData: async () => {} }, { showMessage: () => {} });
+  bridge.isSiYuan = true;
+  bridge.post = async (url) => {
+    if (url === "/api/notebook/lsNotebooks") {
+      return { code: 0, data: { notebooks: [{ id: "nb-1", name: "学习笔记", closed: false }] } };
+    }
+    if (url === "/api/query/sql") {
+      return { code: 0, data: [{ id: "d1", box: "nb-1", content: "测试笔记", hpath: "/测试笔记", updated: "20261227120000", ial: "" }] };
+    }
+    if (url === "/api/filetree/createDocWithMd") {
+      return { code: 0, data: "d-new" };
+    }
+    return { code: 0, data: null };
+  };
+  await bridge.lsNotebooks();
+  await bridge.createDoc("nb-1", "新建测试", "", { openAfter: false });
+  const recent = await bridge.queryRecentDocs(14, "");
+  assert.ok(Array.isArray(recent) && recent.some((d) => d.id === "d-new"));
+  const nbDocs = await bridge.queryNotebookDocs("nb-1", "测试", 50);
+  assert.ok(Array.isArray(nbDocs) && nbDocs.length >= 1);
+  const overview = await bridge.queryNotebooksOverview(3);
+  assert.equal(overview.length, 1);
+  const found = await bridge.searchDocs("测试", 10);
+  assert.ok(Array.isArray(found));
+});

@@ -540,14 +540,12 @@ export class SiYuanBridge {
     // Merge freshly created docs not yet flushed into SiYuan SQLite index (zero-flicker!)
     this._pruneTombstones();
     const seenIds = new Set(mapped.map((m) => m.id));
-    const lowerQ = q.toLowerCase();
     for (const { doc } of this._pendingCreatedDocs.values()) {
       if (seenIds.has(doc.id) || this.isDocTombstoned(doc)) continue;
       if (boxId && doc.box !== boxId) continue;
-      if (lowerQ && !`${doc.content} ${doc.hpath}`.toLowerCase().includes(lowerQ)) continue;
       mapped.unshift({ ...doc, notebookName: this.getNotebookName(doc.box) });
     }
-    return mapped;
+    return mapped.slice(0, Number(limit) || 16);
   }
 
   async queryNotebookDocs(boxId, keyword = "", limit = 100) {

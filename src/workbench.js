@@ -326,7 +326,11 @@ export class CarrotHomeWorkbench {
     this.unsubStore = this.store.subscribe((scope) => this.renderScope(scope));
 
     this.applyAppearance();
-    await this.refreshSiYuanData();
+    try {
+      await this.refreshSiYuanData();
+    } catch (err) {
+      console.error("[carrot-home] initial SiYuan data refresh failed:", err);
+    }
     this.renderScope("all");
   }
 

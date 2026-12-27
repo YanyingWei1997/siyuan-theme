@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.6.12
+
+- **Hotfix — Blank Workbench Tab on Startup in SiYuan**: Fixed `ReferenceError: q is not defined` inside `SiYuanBridge.queryRecentDocs()` (introduced in `v2.6.10` when merging `_pendingCreatedDocs`), hardened `CarrotHomeWorkbench.mount()` against startup query failures, and added dedicated `isSiYuan: true` regression tests.
+
 ## 2.6.11
 
 - **Multi-Task AI Batch Parsing & Review Tray (`多待办精准拆解 + 核对清单`)**:
