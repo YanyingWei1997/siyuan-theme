@@ -91,6 +91,11 @@ export function formatRelativeDateZh(iso, refISO = todayISO()) {
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
 }
 
+export function formatLocalSiYuanTimestamp(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
+}
+
 export function formatSiYuanUpdated(updatedStr) {
   if (!updatedStr || updatedStr.length < 14) return "";
   const y = Number(updatedStr.slice(0, 4));

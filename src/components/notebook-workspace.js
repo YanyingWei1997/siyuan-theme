@@ -505,6 +505,19 @@ export class NotebookWorkspaceComponent {
           onClick: () => { this.viewMode = "flat"; this.paint(container); },
         }),
       ]),
+      el("button", {
+        className: "ch-mini-text-btn",
+        type: "button",
+        title: "立即从思源同步最新的标题、修改时间与目录结构",
+        onClick: async () => {
+          bridge.clearPendingCreatedDocs?.();
+          await actions.refreshSiYuanData();
+          bridge.notify("已同步最新笔记列表 ✓");
+        },
+      }, [
+        el("span", { className: "ch-btn-icon-xs", html: ICONS.refresh }),
+        el("span", { text: "刷新" }),
+      ]),
     ]);
     navBar.appendChild(toolsRow);
     main.appendChild(navBar);

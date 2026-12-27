@@ -1,6 +1,6 @@
 /* SiYuan Kernel API bridge (fetchSyncPost + native block attrs + SQL) + standalone preview mock */
 
-import { todayISO } from "./utils/date.js";
+import { todayISO, formatLocalSiYuanTimestamp } from "./utils/date.js";
 import { parseIAL } from "./utils/format.js";
 
 export const DEFAULT_DAILY_NOTEBOOK_NAME = "Daily Note";
@@ -275,6 +275,41 @@ export class SiYuanBridge {
     this._pendingCreatedDocs.set(doc.id, { doc: { ...doc }, expiresAt: Date.now() + ttlMs });
   }
 
+  patchPendingCreatedDoc(data) {
+    if (!data || typeof data !== "object") {
+      this._pendingCreatedDocs.clear();
+      return;
+    }
+    const id = data.id || data.rootID || "";
+    const nextTitle = String(data.title || data.name || "").trim();
+    if (!id) {
+      this._pendingCreatedDocs.clear();
+      return;
+    }
+    const entry = this._pendingCreatedDocs.get(id);
+    if (!entry) return;
+    const prev = entry.doc;
+    let nextHpath = String(data.hpath || prev.hpath || "");
+    if (!data.hpath && nextTitle && prev.hpath) {
+      const parts = String(prev.hpath).split("/").filter(Boolean);
+      if (parts.length) {
+        parts[parts.length - 1] = nextTitle.replace(/[\\/]+/g, "-");
+        nextHpath = `/${parts.join("/")}`;
+      }
+    }
+    entry.doc = {
+      ...prev,
+      content: nextTitle || prev.content,
+      hpath: nextHpath,
+      updated: formatLocalSiYuanTimestamp(),
+    };
+  }
+
+  clearPendingCreatedDocs(docId = "") {
+    if (docId) this._pendingCreatedDocs.delete(docId);
+    else this._pendingCreatedDocs.clear();
+  }
+
   markDocDeleted(doc, ttlMs = 12000) {
     const id = typeof doc === "string" ? doc : doc?.id;
     if (!id) return;
@@ -538,8 +573,10 @@ export class SiYuanBridge {
       notebookName: this.getNotebookName(r.box),
     }));
     // Merge freshly created docs not yet flushed into SiYuan SQLite index (zero-flicker!)
+    // Retire any pending entry once SQLite has indexed that doc ID so renames/updates from SQLite always win
     this._pruneTombstones();
     const seenIds = new Set(mapped.map((m) => m.id));
+    for (const id of seenIds) this._pendingCreatedDocs.delete(id);
     for (const { doc } of this._pendingCreatedDocs.values()) {
       if (seenIds.has(doc.id) || this.isDocTombstoned(doc)) continue;
       if (boxId && doc.box !== boxId) continue;
@@ -574,8 +611,10 @@ export class SiYuanBridge {
       notebookName: this.getNotebookName(r.box),
     }));
     // Merge freshly created docs not yet flushed into SiYuan SQLite index (zero-flicker!)
+    // Retire any pending entry once SQLite has indexed that doc ID so renames/updates from SQLite always win
     this._pruneTombstones();
     const seenIds = new Set(mapped.map((m) => m.id));
+    for (const id of seenIds) this._pendingCreatedDocs.delete(id);
     const lowerQ = q.toLowerCase();
     for (const { doc } of this._pendingCreatedDocs.values()) {
       if (seenIds.has(doc.id) || this.isDocTombstoned(doc)) continue;
@@ -630,7 +669,9 @@ export class SiYuanBridge {
     }
 
     const recentMap = new Map();
+    const seenRecentIds = new Set();
     for (const r of (Array.isArray(recentRes?.data) ? recentRes.data : []).filter((row) => !this.isDocTombstoned(row))) {
+      seenRecentIds.add(r.id);
       const list = recentMap.get(r.box) || [];
       if (list.length < recentPerBox) {
         list.push({
@@ -642,6 +683,25 @@ export class SiYuanBridge {
         });
         recentMap.set(r.box, list);
       }
+    }
+
+    // Merge freshly created docs (e.g. brand-new Daily Notes / sub-books) before SiYuan's async SQLite index catches up
+    this._pruneTombstones();
+    for (const { doc } of this._pendingCreatedDocs.values()) {
+      if (!doc?.box || seenRecentIds.has(doc.id) || this.isDocTombstoned(doc)) continue;
+      const st = statMap.get(doc.box) || { docCount: 0, lastUpdated: "" };
+      st.docCount += 1;
+      if (String(doc.updated || "") > String(st.lastUpdated || "")) st.lastUpdated = doc.updated || "";
+      statMap.set(doc.box, st);
+      const list = recentMap.get(doc.box) || [];
+      list.unshift({
+        id: doc.id,
+        box: doc.box,
+        content: doc.content || doc.hpath?.split("/").pop() || "未命名文档",
+        hpath: doc.hpath || "",
+        updated: doc.updated || "",
+      });
+      recentMap.set(doc.box, list.slice(0, recentPerBox));
     }
 
     return notebooks.map((nb) => {
@@ -791,12 +851,24 @@ export class SiYuanBridge {
       return map;
     }
     const whereBox = dailyBoxId ? `AND box = '${escapeSql(dailyBoxId)}'` : "";
-    const sql = `SELECT id, content, hpath FROM blocks WHERE type = 'd' ${whereBox} AND (content LIKE '${escapeSql(ym)}-%' OR hpath LIKE '%${escapeSql(ymSlash)}/%') LIMIT 60`;
+    const tombSql = this.buildTombstoneSqlFilter();
+    const sql = `SELECT id, box, content, hpath FROM blocks WHERE type = 'd' ${whereBox} ${tombSql} AND (content LIKE '${escapeSql(ym)}-%' OR hpath LIKE '%${escapeSql(ymSlash)}/%') LIMIT 60`;
     const res = await this.post("/api/query/sql", { stmt: sql });
     const map = new Map();
-    for (const r of res?.data || []) {
+    for (const r of (res?.data || []).filter((row) => !this.isDocTombstoned(row))) {
       const m = `${r.content || ""} ${r.hpath || ""}`.match(/(\d{4}-\d{2}-\d{2})/);
       if (m) map.set(m[1], r.id);
+    }
+    // Also merge freshly created Daily Notes not yet committed to SiYuan's async SQLite index
+    this._pruneTombstones();
+    for (const { doc } of this._pendingCreatedDocs.values()) {
+      if (this.isDocTombstoned(doc)) continue;
+      if (dailyBoxId && doc.box !== dailyBoxId) continue;
+      const hay = `${doc.content || ""} ${doc.hpath || ""}`;
+      const m = hay.match(/(\d{4}-\d{2}-\d{2})/);
+      if (m && m[1].startsWith(ym) && !map.has(m[1])) {
+        map.set(m[1], doc.id);
+      }
     }
     return map;
   }
@@ -865,7 +937,7 @@ export class SiYuanBridge {
       markdown: markdown || "",
     });
     if (res?.code === 0 && res?.data) {
-      const stamp = new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+      const stamp = formatLocalSiYuanTimestamp();
       this.rememberCreatedDoc({
         id: res.data,
         box,
@@ -895,7 +967,7 @@ export class SiYuanBridge {
     if (!folderId) return null;
 
     await this.setBlockAttrs(folderId, { "custom-ch-folder": "1" });
-    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+    const stamp = formatLocalSiYuanTimestamp();
     const folderDoc = {
       id: folderId,
       box: notebookId,
@@ -1091,7 +1163,7 @@ export class SiYuanBridge {
         ].join("\n");
         const parentId = await this.createDoc(sourceNotebookId, grp.name, folderMd, {
           openAfter: false,
-          parentHpath: cleanParent,
+          subDir: cleanParent,
         });
         if (!parentId) {
           errors.push(`创建目录「${grp.name}」失败`);
@@ -1153,15 +1225,29 @@ export class SiYuanBridge {
       return this.mock.dailyNotes[dateISO].id;
     }
 
-    // Look strictly inside the dedicated Daily Note notebook first
-    const findSql = `SELECT id FROM blocks WHERE type = 'd' AND box = '${escapeSql(targetNb.id)}' AND (content = '${escapeSql(dateISO)}' OR hpath LIKE '%/${escapeSql(dateISO)}') LIMIT 1`;
+    // 1. Check freshly created Daily Note overlay first (prevents duplicates during SQLite flush lag!)
+    this._pruneTombstones();
+    for (const { doc } of this._pendingCreatedDocs.values()) {
+      if (
+        !this.isDocTombstoned(doc) &&
+        doc.box === targetNb.id &&
+        (doc.content === dateISO || String(doc.hpath || "").endsWith(`/${dateISO}`))
+      ) {
+        await this.openDoc(doc.id);
+        return doc.id;
+      }
+    }
+
+    // 2. Look strictly inside the dedicated Daily Note notebook
+    const tombSql = this.buildTombstoneSqlFilter();
+    const findSql = `SELECT id FROM blocks WHERE type = 'd' AND box = '${escapeSql(targetNb.id)}' ${tombSql} AND (content = '${escapeSql(dateISO)}' OR hpath LIKE '%/${escapeSql(dateISO)}') LIMIT 1`;
     const found = await this.post("/api/query/sql", { stmt: findSql });
-    if (found?.data?.[0]?.id) {
+    if (found?.data?.[0]?.id && !this.isDocTombstoned(found.data[0])) {
       await this.openDoc(found.data[0].id);
       return found.data[0].id;
     }
 
-    // Clean /YYYY/MM/YYYY-MM-DD path directly inside the dedicated Daily Note notebook
+    // 3. Clean /YYYY/MM/YYYY-MM-DD path directly inside the dedicated Daily Note notebook
     const path = `/${y}/${m}/${dateISO}`;
     const starterMd = `## 今日三件事\n\n- [ ] \n\n## 随手记录\n\n`;
     const res = await this.post("/api/filetree/createDocWithMd", {
@@ -1170,6 +1256,16 @@ export class SiYuanBridge {
       markdown: starterMd,
     });
     if (res?.code === 0 && res?.data) {
+      const stamp = formatLocalSiYuanTimestamp();
+      this.rememberCreatedDoc({
+        id: res.data,
+        box: targetNb.id,
+        content: dateISO,
+        hpath: path,
+        path: "",
+        updated: stamp,
+        ial: "",
+      });
       await this.openDoc(res.data);
       return res.data;
     }
@@ -1226,9 +1322,24 @@ export class SiYuanBridge {
       return this.mock.dailyNotes[dateISO].id;
     }
 
-    const findSql = `SELECT id FROM blocks WHERE type = 'd' AND box = '${escapeSql(targetNb.id)}' AND (content = '${escapeSql(dateISO)}' OR hpath LIKE '%/${escapeSql(dateISO)}') LIMIT 1`;
-    const found = await this.post("/api/query/sql", { stmt: findSql });
-    let docId = found?.data?.[0]?.id || "";
+    this._pruneTombstones();
+    let docId = "";
+    for (const { doc } of this._pendingCreatedDocs.values()) {
+      if (
+        !this.isDocTombstoned(doc) &&
+        doc.box === targetNb.id &&
+        (doc.content === dateISO || String(doc.hpath || "").endsWith(`/${dateISO}`))
+      ) {
+        docId = doc.id;
+        break;
+      }
+    }
+    if (!docId) {
+      const tombSql = this.buildTombstoneSqlFilter();
+      const findSql = `SELECT id FROM blocks WHERE type = 'd' AND box = '${escapeSql(targetNb.id)}' ${tombSql} AND (content = '${escapeSql(dateISO)}' OR hpath LIKE '%/${escapeSql(dateISO)}') LIMIT 1`;
+      const found = await this.post("/api/query/sql", { stmt: findSql });
+      docId = found?.data?.[0]?.id || "";
+    }
 
     if (docId) {
       const appRes = await this.post("/api/block/appendBlock", {
@@ -1247,11 +1358,22 @@ export class SiYuanBridge {
         path,
         markdown,
       });
-      if (res?.code !== 0 || !res?.data) {
+      if (res?.code === 0 && res?.data) {
+        docId = res.data;
+        const stamp = formatLocalSiYuanTimestamp();
+        this.rememberCreatedDoc({
+          id: docId,
+          box: targetNb.id,
+          content: dateISO,
+          hpath: path,
+          path: "",
+          updated: stamp,
+          ial: "",
+        });
+      } else {
         this.notify(`创建今日日记失败：${res?.msg || "未知错误"}`, true);
         return null;
       }
-      docId = res.data;
     }
 
     this.notify(`已把今日复盘写入「${targetNb.name} / ${dateISO}」✓`);

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.6.13
+
+- **Instant Daily Note, New-Doc Rename & Local Timestamp Sync (`新建日记/改标题自动刷新 + 修复 8 小时时差`)**:
+  - **Fix `更新于 8小时前` UTC Timezone Bug**: Replaced UTC `toISOString()` stamps in `SiYuanBridge` (`createDoc`, `createFolderDoc`, `openOrCreateDailyNote`, `appendToDailyNote`) with `formatLocalSiYuanTimestamp()` matching SiYuan's local-time `YYYYMMDDHHmmss` format, so brand-new notes show **`更新于 刚刚`** and sort cleanly at the top.
+  - **Auto-Sync When Returning to Workbench or Renaming Docs**: Attached a `MutationObserver` directly onto the `我的工作台` tab head (`item--focus`), subscribed to SiYuan `ws-main` filetree events (`create` / `createdailynote` / `rename` / `removeDoc` / `move` / notebook events), patched `_pendingCreatedDocs` on live `rename`, retired pending entries as soon as SQLite catches up, and added atomic cache refresh + 950ms follow-up sync so renaming a freshly created `未命名笔记` inside SiYuan immediately updates its real title when you return to `我的工作台` without any loading flash.
+  - **Instant Daily Note Refresh & Duplicate Guard**: Registered new Daily Notes into `_pendingCreatedDocs` and merged them into `getDailyNoteDatesForMonth` and `queryNotebooksOverview` so calendar dots and `Daily Note` counts update immediately without duplicate creation during SQLite indexing lag.
+  - **1-Click Manual Refresh**: Added a compact **`↻ 刷新`** button right in the `我的本子` toolbar.
+
 ## 2.6.12
 
 - **Hotfix — Blank Workbench Tab on Startup in SiYuan**: Fixed `ReferenceError: q is not defined` inside `SiYuanBridge.queryRecentDocs()` (introduced in `v2.6.10` when merging `_pendingCreatedDocs`), hardened `CarrotHomeWorkbench.mount()` against startup query failures, and added dedicated `isSiYuan: true` regression tests.

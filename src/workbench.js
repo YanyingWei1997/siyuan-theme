@@ -211,10 +211,12 @@ export class CarrotHomeWorkbench {
         if (docId) {
           self.overviewComp.invalidateCalendarCache();
           await self.refreshSiYuanData();
+          self.schedulePostMutationSync(950);
         }
       },
       startFocusForTask: (taskId) => self.focusComp.startFocusForTask(taskId),
       refreshSiYuanData: () => self.refreshSiYuanData(),
+      schedulePostMutationSync: (delayMs = 950) => self.schedulePostMutationSync(delayMs),
       refreshLiteratureDocs: () => self.refreshLiteratureDocs(),
       selectNotebookFilter: async (nbId, nbName) => {
         const nb = self.notebooksOverview.find((n) => n.id === nbId) || { id: nbId, name: nbName };
@@ -430,24 +432,60 @@ export class CarrotHomeWorkbench {
       this.store.scheduleSave();
     }
 
-    this.notebookWsComp.invalidateCache();
     this.notebooksOverview = await this.bridge.queryNotebooksOverview(3);
     this.notebooks = this.notebooksOverview;
     this.ctx.notebooks = this.notebooks;
     this.ctx.notebooksOverview = this.notebooksOverview;
     const litNbId = this.literatureComp.resolveNotebookId();
-    const [recent, nativeBm, litDocs] = await Promise.all([
+    const activeNbId = this.notebookWsComp.activeNotebookId;
+    const [recent, nativeBm, litDocs, activeNbDocs] = await Promise.all([
       this.bridge.queryRecentDocs(14, ""),
       this.bridge.getSiYuanBookmarks(),
       litNbId ? this.bridge.queryLiteratureDocs(litNbId) : Promise.resolve([]),
+      activeNbId ? this.bridge.queryNotebookDocs(activeNbId, "", 300) : Promise.resolve(null),
     ]);
+    // Atomic cache swap avoids "正在读取笔记本目录结构..." flicker during background/tab-return refreshes
+    this.notebookWsComp.invalidateCache();
+    if (activeNbId && Array.isArray(activeNbDocs)) {
+      this.notebookWsComp.docsCache.set(activeNbId, activeNbDocs);
+    }
     this.recentDocs = recent;
     this.nativeBookmarks = nativeBm;
     this.literatureDocs = litDocs;
     this.overviewComp.invalidateCalendarCache();
+    this._lastRefreshAt = Date.now();
+    this._siYuanDirty = false;
     this.renderSidebar();
     this.renderHeader();
     this.renderActiveWorkspace();
+  }
+
+  markSiYuanDirty() {
+    this._siYuanDirty = true;
+    this.overviewComp?.invalidateCalendarCache();
+    this.notebookWsComp?.invalidateCache();
+  }
+
+  async refreshIfStale({ force = false, minIntervalMs = 1500, followUpMs = 0 } = {}) {
+    const now = Date.now();
+    if (!force && !this._siYuanDirty && now - (this._lastRefreshAt || 0) < minIntervalMs) {
+      return;
+    }
+    if (this._refreshInFlight) {
+      if (followUpMs > 0) this.schedulePostMutationSync(followUpMs);
+      return;
+    }
+    this._refreshInFlight = true;
+    try {
+      await this.refreshSiYuanData();
+    } catch (err) {
+      console.warn("[carrot-home] background sync failed:", err);
+    } finally {
+      this._refreshInFlight = false;
+    }
+    if (followUpMs > 0) {
+      this.schedulePostMutationSync(followUpMs);
+    }
   }
 
   applyOptimisticDocRemoval(doc) {

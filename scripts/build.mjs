@@ -150,6 +150,8 @@ if (typeof module !== "undefined" && module.exports && typeof require === "funct
       createDefaultState,
       createSiYuanPluginClass,
       formatISODate,
+      formatLocalSiYuanTimestamp,
+      formatSiYuanUpdated,
       addDaysISO,
       diffDaysISO,
       buildMonthGrid,

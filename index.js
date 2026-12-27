@@ -85,6 +85,10 @@ function formatRelativeDateZh(iso, refISO = todayISO()) {
   }
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
 }
+function formatLocalSiYuanTimestamp(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
+}
 function formatSiYuanUpdated(updatedStr) {
   if (!updatedStr || updatedStr.length < 14) return "";
   const y = Number(updatedStr.slice(0, 4));
@@ -714,6 +718,41 @@ class SiYuanBridge {
     this._pendingCreatedDocs.set(doc.id, { doc: { ...doc }, expiresAt: Date.now() + ttlMs });
   }
 
+  patchPendingCreatedDoc(data) {
+    if (!data || typeof data !== "object") {
+      this._pendingCreatedDocs.clear();
+      return;
+    }
+    const id = data.id || data.rootID || "";
+    const nextTitle = String(data.title || data.name || "").trim();
+    if (!id) {
+      this._pendingCreatedDocs.clear();
+      return;
+    }
+    const entry = this._pendingCreatedDocs.get(id);
+    if (!entry) return;
+    const prev = entry.doc;
+    let nextHpath = String(data.hpath || prev.hpath || "");
+    if (!data.hpath && nextTitle && prev.hpath) {
+      const parts = String(prev.hpath).split("/").filter(Boolean);
+      if (parts.length) {
+        parts[parts.length - 1] = nextTitle.replace(/[\\/]+/g, "-");
+        nextHpath = `/${parts.join("/")}`;
+      }
+    }
+    entry.doc = {
+      ...prev,
+      content: nextTitle || prev.content,
+      hpath: nextHpath,
+      updated: formatLocalSiYuanTimestamp(),
+    };
+  }
+
+  clearPendingCreatedDocs(docId = "") {
+    if (docId) this._pendingCreatedDocs.delete(docId);
+    else this._pendingCreatedDocs.clear();
+  }
+
   markDocDeleted(doc, ttlMs = 12000) {
     const id = typeof doc === "string" ? doc : doc?.id;
     if (!id) return;
@@ -977,8 +1016,10 @@ class SiYuanBridge {
       notebookName: this.getNotebookName(r.box),
     }));
     // Merge freshly created docs not yet flushed into SiYuan SQLite index (zero-flicker!)
+    // Retire any pending entry once SQLite has indexed that doc ID so renames/updates from SQLite always win
     this._pruneTombstones();
     const seenIds = new Set(mapped.map((m) => m.id));
+    for (const id of seenIds) this._pendingCreatedDocs.delete(id);
     for (const { doc } of this._pendingCreatedDocs.values()) {
       if (seenIds.has(doc.id) || this.isDocTombstoned(doc)) continue;
       if (boxId && doc.box !== boxId) continue;
@@ -1013,8 +1054,10 @@ class SiYuanBridge {
       notebookName: this.getNotebookName(r.box),
     }));
     // Merge freshly created docs not yet flushed into SiYuan SQLite index (zero-flicker!)
+    // Retire any pending entry once SQLite has indexed that doc ID so renames/updates from SQLite always win
     this._pruneTombstones();
     const seenIds = new Set(mapped.map((m) => m.id));
+    for (const id of seenIds) this._pendingCreatedDocs.delete(id);
     const lowerQ = q.toLowerCase();
     for (const { doc } of this._pendingCreatedDocs.values()) {
       if (seenIds.has(doc.id) || this.isDocTombstoned(doc)) continue;
@@ -1069,7 +1112,9 @@ class SiYuanBridge {
     }
 
     const recentMap = new Map();
+    const seenRecentIds = new Set();
     for (const r of (Array.isArray(recentRes?.data) ? recentRes.data : []).filter((row) => !this.isDocTombstoned(row))) {
+      seenRecentIds.add(r.id);
       const list = recentMap.get(r.box) || [];
       if (list.length < recentPerBox) {
         list.push({
@@ -1081,6 +1126,25 @@ class SiYuanBridge {
         });
         recentMap.set(r.box, list);
       }
+    }
+
+    // Merge freshly created docs (e.g. brand-new Daily Notes / sub-books) before SiYuan's async SQLite index catches up
+    this._pruneTombstones();
+    for (const { doc } of this._pendingCreatedDocs.values()) {
+      if (!doc?.box || seenRecentIds.has(doc.id) || this.isDocTombstoned(doc)) continue;
+      const st = statMap.get(doc.box) || { docCount: 0, lastUpdated: "" };
+      st.docCount += 1;
+      if (String(doc.updated || "") > String(st.lastUpdated || "")) st.lastUpdated = doc.updated || "";
+      statMap.set(doc.box, st);
+      const list = recentMap.get(doc.box) || [];
+      list.unshift({
+        id: doc.id,
+        box: doc.box,
+        content: doc.content || doc.hpath?.split("/").pop() || "未命名文档",
+        hpath: doc.hpath || "",
+        updated: doc.updated || "",
+      });
+      recentMap.set(doc.box, list.slice(0, recentPerBox));
     }
 
     return notebooks.map((nb) => {
@@ -1230,12 +1294,24 @@ class SiYuanBridge {
       return map;
     }
     const whereBox = dailyBoxId ? `AND box = '${escapeSql(dailyBoxId)}'` : "";
-    const sql = `SELECT id, content, hpath FROM blocks WHERE type = 'd' ${whereBox} AND (content LIKE '${escapeSql(ym)}-%' OR hpath LIKE '%${escapeSql(ymSlash)}/%') LIMIT 60`;
+    const tombSql = this.buildTombstoneSqlFilter();
+    const sql = `SELECT id, box, content, hpath FROM blocks WHERE type = 'd' ${whereBox} ${tombSql} AND (content LIKE '${escapeSql(ym)}-%' OR hpath LIKE '%${escapeSql(ymSlash)}/%') LIMIT 60`;
     const res = await this.post("/api/query/sql", { stmt: sql });
     const map = new Map();
-    for (const r of res?.data || []) {
+    for (const r of (res?.data || []).filter((row) => !this.isDocTombstoned(row))) {
       const m = `${r.content || ""} ${r.hpath || ""}`.match(/(\d{4}-\d{2}-\d{2})/);
       if (m) map.set(m[1], r.id);
+    }
+    // Also merge freshly created Daily Notes not yet committed to SiYuan's async SQLite index
+    this._pruneTombstones();
+    for (const { doc } of this._pendingCreatedDocs.values()) {
+      if (this.isDocTombstoned(doc)) continue;
+      if (dailyBoxId && doc.box !== dailyBoxId) continue;
+      const hay = `${doc.content || ""} ${doc.hpath || ""}`;
+      const m = hay.match(/(\d{4}-\d{2}-\d{2})/);
+      if (m && m[1].startsWith(ym) && !map.has(m[1])) {
+        map.set(m[1], doc.id);
+      }
     }
     return map;
   }
@@ -1304,7 +1380,7 @@ class SiYuanBridge {
       markdown: markdown || "",
     });
     if (res?.code === 0 && res?.data) {
-      const stamp = new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+      const stamp = formatLocalSiYuanTimestamp();
       this.rememberCreatedDoc({
         id: res.data,
         box,
@@ -1334,7 +1410,7 @@ class SiYuanBridge {
     if (!folderId) return null;
 
     await this.setBlockAttrs(folderId, { "custom-ch-folder": "1" });
-    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+    const stamp = formatLocalSiYuanTimestamp();
     const folderDoc = {
       id: folderId,
       box: notebookId,
@@ -1530,7 +1606,7 @@ class SiYuanBridge {
         ].join("\n");
         const parentId = await this.createDoc(sourceNotebookId, grp.name, folderMd, {
           openAfter: false,
-          parentHpath: cleanParent,
+          subDir: cleanParent,
         });
         if (!parentId) {
           errors.push(`创建目录「${grp.name}」失败`);
@@ -1592,15 +1668,29 @@ class SiYuanBridge {
       return this.mock.dailyNotes[dateISO].id;
     }
 
-    // Look strictly inside the dedicated Daily Note notebook first
-    const findSql = `SELECT id FROM blocks WHERE type = 'd' AND box = '${escapeSql(targetNb.id)}' AND (content = '${escapeSql(dateISO)}' OR hpath LIKE '%/${escapeSql(dateISO)}') LIMIT 1`;
+    // 1. Check freshly created Daily Note overlay first (prevents duplicates during SQLite flush lag!)
+    this._pruneTombstones();
+    for (const { doc } of this._pendingCreatedDocs.values()) {
+      if (
+        !this.isDocTombstoned(doc) &&
+        doc.box === targetNb.id &&
+        (doc.content === dateISO || String(doc.hpath || "").endsWith(`/${dateISO}`))
+      ) {
+        await this.openDoc(doc.id);
+        return doc.id;
+      }
+    }
+
+    // 2. Look strictly inside the dedicated Daily Note notebook
+    const tombSql = this.buildTombstoneSqlFilter();
+    const findSql = `SELECT id FROM blocks WHERE type = 'd' AND box = '${escapeSql(targetNb.id)}' ${tombSql} AND (content = '${escapeSql(dateISO)}' OR hpath LIKE '%/${escapeSql(dateISO)}') LIMIT 1`;
     const found = await this.post("/api/query/sql", { stmt: findSql });
-    if (found?.data?.[0]?.id) {
+    if (found?.data?.[0]?.id && !this.isDocTombstoned(found.data[0])) {
       await this.openDoc(found.data[0].id);
       return found.data[0].id;
     }
 
-    // Clean /YYYY/MM/YYYY-MM-DD path directly inside the dedicated Daily Note notebook
+    // 3. Clean /YYYY/MM/YYYY-MM-DD path directly inside the dedicated Daily Note notebook
     const path = `/${y}/${m}/${dateISO}`;
     const starterMd = `## 今日三件事\n\n- [ ] \n\n## 随手记录\n\n`;
     const res = await this.post("/api/filetree/createDocWithMd", {
@@ -1609,6 +1699,16 @@ class SiYuanBridge {
       markdown: starterMd,
     });
     if (res?.code === 0 && res?.data) {
+      const stamp = formatLocalSiYuanTimestamp();
+      this.rememberCreatedDoc({
+        id: res.data,
+        box: targetNb.id,
+        content: dateISO,
+        hpath: path,
+        path: "",
+        updated: stamp,
+        ial: "",
+      });
       await this.openDoc(res.data);
       return res.data;
     }
@@ -1665,9 +1765,24 @@ class SiYuanBridge {
       return this.mock.dailyNotes[dateISO].id;
     }
 
-    const findSql = `SELECT id FROM blocks WHERE type = 'd' AND box = '${escapeSql(targetNb.id)}' AND (content = '${escapeSql(dateISO)}' OR hpath LIKE '%/${escapeSql(dateISO)}') LIMIT 1`;
-    const found = await this.post("/api/query/sql", { stmt: findSql });
-    let docId = found?.data?.[0]?.id || "";
+    this._pruneTombstones();
+    let docId = "";
+    for (const { doc } of this._pendingCreatedDocs.values()) {
+      if (
+        !this.isDocTombstoned(doc) &&
+        doc.box === targetNb.id &&
+        (doc.content === dateISO || String(doc.hpath || "").endsWith(`/${dateISO}`))
+      ) {
+        docId = doc.id;
+        break;
+      }
+    }
+    if (!docId) {
+      const tombSql = this.buildTombstoneSqlFilter();
+      const findSql = `SELECT id FROM blocks WHERE type = 'd' AND box = '${escapeSql(targetNb.id)}' ${tombSql} AND (content = '${escapeSql(dateISO)}' OR hpath LIKE '%/${escapeSql(dateISO)}') LIMIT 1`;
+      const found = await this.post("/api/query/sql", { stmt: findSql });
+      docId = found?.data?.[0]?.id || "";
+    }
 
     if (docId) {
       const appRes = await this.post("/api/block/appendBlock", {
@@ -1686,11 +1801,22 @@ class SiYuanBridge {
         path,
         markdown,
       });
-      if (res?.code !== 0 || !res?.data) {
+      if (res?.code === 0 && res?.data) {
+        docId = res.data;
+        const stamp = formatLocalSiYuanTimestamp();
+        this.rememberCreatedDoc({
+          id: docId,
+          box: targetNb.id,
+          content: dateISO,
+          hpath: path,
+          path: "",
+          updated: stamp,
+          ial: "",
+        });
+      } else {
         this.notify(`创建今日日记失败：${res?.msg || "未知错误"}`, true);
         return null;
       }
-      docId = res.data;
     }
 
     this.notify(`已把今日复盘写入「${targetNb.name} / ${dateISO}」✓`);
@@ -12732,6 +12858,19 @@ class NotebookWorkspaceComponent {
           text: "全部平铺",
           onClick: () => { this.viewMode = "flat"; this.paint(container); },
         }),
+      ]),
+      el("button", {
+        className: "ch-mini-text-btn",
+        type: "button",
+        title: "立即从思源同步最新的标题、修改时间与目录结构",
+        onClick: async () => {
+          bridge.clearPendingCreatedDocs?.();
+          await actions.refreshSiYuanData();
+          bridge.notify("已同步最新笔记列表 ✓");
+        },
+      }, [
+        el("span", { className: "ch-btn-icon-xs", html: ICONS.refresh }),
+        el("span", { text: "刷新" }),
       ]),
     ]);
     navBar.appendChild(toolsRow);
@@ -24996,6 +25135,7 @@ class ModalManager {
           if (!created?.folderDoc) return;
           this.close();
           await actions.refreshSiYuanData();
+          actions.schedulePostMutationSync?.(950);
           actions.openNotebookWorkspace(parentNb, { hpath: created.folderDoc.hpath });
           bridge.notify(`已在「${parentNb.name}」下新建子本「${cleanName}」✓`);
           return;
@@ -25020,6 +25160,7 @@ class ModalManager {
         }
         this.close();
         await actions.refreshSiYuanData();
+        actions.schedulePostMutationSync?.(950);
         if (store.state.activeWorkspaceTab === "notebooks") {
           actions.openNotebookWorkspace(created, { hpath: "" });
         }
@@ -25197,7 +25338,8 @@ class ModalManager {
       const id = await bridge.createDoc(nbId, title, "", { openAfter: true, subDir });
       if (id) {
         this.close();
-        this.ctx.actions.refreshSiYuanData();
+        await this.ctx.actions.refreshSiYuanData();
+        this.ctx.actions.schedulePostMutationSync?.(950);
       }
     };
 
@@ -28121,6 +28263,7 @@ class ModalManager {
             if (docId) {
               this.close();
               await actions.refreshSiYuanData();
+              actions.schedulePostMutationSync?.(950);
             }
           },
         }));
@@ -28204,6 +28347,7 @@ class ModalManager {
             if (docId) {
               this.close();
               await actions.refreshSiYuanData();
+              actions.schedulePostMutationSync?.(950);
             }
           },
         }));
@@ -28788,10 +28932,12 @@ class CarrotHomeWorkbench {
         if (docId) {
           self.overviewComp.invalidateCalendarCache();
           await self.refreshSiYuanData();
+          self.schedulePostMutationSync(950);
         }
       },
       startFocusForTask: (taskId) => self.focusComp.startFocusForTask(taskId),
       refreshSiYuanData: () => self.refreshSiYuanData(),
+      schedulePostMutationSync: (delayMs = 950) => self.schedulePostMutationSync(delayMs),
       refreshLiteratureDocs: () => self.refreshLiteratureDocs(),
       selectNotebookFilter: async (nbId, nbName) => {
         const nb = self.notebooksOverview.find((n) => n.id === nbId) || { id: nbId, name: nbName };
@@ -29007,24 +29153,60 @@ class CarrotHomeWorkbench {
       this.store.scheduleSave();
     }
 
-    this.notebookWsComp.invalidateCache();
     this.notebooksOverview = await this.bridge.queryNotebooksOverview(3);
     this.notebooks = this.notebooksOverview;
     this.ctx.notebooks = this.notebooks;
     this.ctx.notebooksOverview = this.notebooksOverview;
     const litNbId = this.literatureComp.resolveNotebookId();
-    const [recent, nativeBm, litDocs] = await Promise.all([
+    const activeNbId = this.notebookWsComp.activeNotebookId;
+    const [recent, nativeBm, litDocs, activeNbDocs] = await Promise.all([
       this.bridge.queryRecentDocs(14, ""),
       this.bridge.getSiYuanBookmarks(),
       litNbId ? this.bridge.queryLiteratureDocs(litNbId) : Promise.resolve([]),
+      activeNbId ? this.bridge.queryNotebookDocs(activeNbId, "", 300) : Promise.resolve(null),
     ]);
+    // Atomic cache swap avoids "正在读取笔记本目录结构..." flicker during background/tab-return refreshes
+    this.notebookWsComp.invalidateCache();
+    if (activeNbId && Array.isArray(activeNbDocs)) {
+      this.notebookWsComp.docsCache.set(activeNbId, activeNbDocs);
+    }
     this.recentDocs = recent;
     this.nativeBookmarks = nativeBm;
     this.literatureDocs = litDocs;
     this.overviewComp.invalidateCalendarCache();
+    this._lastRefreshAt = Date.now();
+    this._siYuanDirty = false;
     this.renderSidebar();
     this.renderHeader();
     this.renderActiveWorkspace();
+  }
+
+  markSiYuanDirty() {
+    this._siYuanDirty = true;
+    this.overviewComp?.invalidateCalendarCache();
+    this.notebookWsComp?.invalidateCache();
+  }
+
+  async refreshIfStale({ force = false, minIntervalMs = 1500, followUpMs = 0 } = {}) {
+    const now = Date.now();
+    if (!force && !this._siYuanDirty && now - (this._lastRefreshAt || 0) < minIntervalMs) {
+      return;
+    }
+    if (this._refreshInFlight) {
+      if (followUpMs > 0) this.schedulePostMutationSync(followUpMs);
+      return;
+    }
+    this._refreshInFlight = true;
+    try {
+      await this.refreshSiYuanData();
+    } catch (err) {
+      console.warn("[carrot-home] background sync failed:", err);
+    } finally {
+      this._refreshInFlight = false;
+    }
+    if (followUpMs > 0) {
+      this.schedulePostMutationSync(followUpMs);
+    }
   }
 
   applyOptimisticDocRemoval(doc) {
@@ -29239,8 +29421,44 @@ function createSiYuanPluginClass(siyuanApi) {
       this.homeTabEntries = new Set(); // { tabModel, wb, element }
       this._floatingBtn = null;
       this._floatingObserver = null;
-      this._onSwitchProtyle = () => this.syncFloatingReturnButton();
-      this._onGlobalClick = () => setTimeout(() => this.syncFloatingReturnButton(), 40);
+      this._wsSyncTimer = null;
+      this._wasHomeActive = true;
+      this._onSwitchProtyle = () => {
+        this.syncFloatingReturnButton();
+        this.checkHomeTabReturnRefresh();
+      };
+      this._onWsMain = (evt) => {
+        const cmd = String(evt?.detail?.cmd || "").toLowerCase();
+        // Refresh automatically whenever SiYuan creates/deletes/renames/moves docs, notebooks, or Daily Notes!
+        if (/^(create|createdailynote|removedoc|remove|rename|renamedoc|move|createnotebook|removenotebook|renamenotebook|opennotebook|closenotebook|reloadfiletree|syncmergeresult)$/.test(cmd)) {
+          const payload = evt?.detail?.data;
+          for (const wb of this.activeInstances) {
+            if (cmd === "rename" || cmd === "renamedoc") {
+              wb.bridge?.patchPendingCreatedDoc?.(payload);
+            } else if (cmd === "removedoc" || cmd === "remove") {
+              wb.bridge?.clearPendingCreatedDocs?.(payload?.id || "");
+            } else if (cmd === "move" || cmd === "reloadfiletree" || cmd === "syncmergeresult") {
+              wb.bridge?.clearPendingCreatedDocs?.();
+            }
+            wb.markSiYuanDirty();
+          }
+          if (this.isHomeTabActive()) {
+            clearTimeout(this._wsSyncTimer);
+            this._wsSyncTimer = setTimeout(() => {
+              for (const wb of this.activeInstances) wb.refreshIfStale({ force: true, minIntervalMs: 300 });
+            }, 650);
+          }
+        }
+      };
+      this._onGlobalClick = () => setTimeout(() => {
+        this.syncFloatingReturnButton();
+        this.checkHomeTabReturnRefresh();
+      }, 45);
+      this._onWindowFocus = () => {
+        if (this.isHomeTabActive()) {
+          for (const wb of this.activeInstances) wb.refreshIfStale({ minIntervalMs: 1500 });
+        }
+      };
       this._onResize = () => this.syncFloatingReturnButton();
 
       this.addIcons(TOPBAR_ICON_SVG);
@@ -29259,6 +29477,7 @@ function createSiYuanPluginClass(siyuanApi) {
           pluginSelf.activeInstances.add(wb);
           pluginSelf.homeTabEntries.add(entry);
           wb.mount().then(() => {
+            pluginSelf.attachHomeTabObserver(entry);
             pluginSelf.syncFloatingReturnButton();
             wb.store.subscribe((scope) => {
               if (scope === "settings" || scope === "theme" || scope === "all") {
@@ -29268,6 +29487,10 @@ function createSiYuanPluginClass(siyuanApi) {
           });
         },
         destroy() {
+          if (this._carrotEntry?._headObserver) {
+            this._carrotEntry._headObserver.disconnect();
+            this._carrotEntry._headObserver = null;
+          }
           if (this._carrotWb) {
             pluginSelf.activeInstances.delete(this._carrotWb);
             this._carrotWb.destroy();
@@ -29291,12 +29514,14 @@ function createSiYuanPluginClass(siyuanApi) {
       if (this.eventBus?.on) {
         this.eventBus.on("switch-protyle", this._onSwitchProtyle);
         this.eventBus.on("loaded-protyle-static", this._onSwitchProtyle);
+        this.eventBus.on("ws-main", this._onWsMain);
       }
       if (typeof document !== "undefined") {
         document.addEventListener("click", this._onGlobalClick, true);
       }
       if (typeof window !== "undefined") {
         window.addEventListener("resize", this._onResize);
+        window.addEventListener("focus", this._onWindowFocus);
       }
     }
 
@@ -29334,13 +29559,45 @@ function createSiYuanPluginClass(siyuanApi) {
       }
     }
 
+    resolveEntryHeadEl(entry) {
+      return (
+        entry?.tabModel?.tab?.headElement ||
+        (entry?.element?.dataset?.id && typeof document !== "undefined"
+          ? document.querySelector(`.layout-tab-bar .item[data-id="${entry.element.dataset.id}"]`)
+          : null)
+      );
+    }
+
+    attachHomeTabObserver(entry, retry = 0) {
+      if (!entry || typeof MutationObserver === "undefined") return;
+      const headEl = this.resolveEntryHeadEl(entry);
+      if (!headEl) {
+        if (retry < 8) setTimeout(() => this.attachHomeTabObserver(entry, retry + 1), 150);
+        return;
+      }
+      if (entry._headObserver) entry._headObserver.disconnect();
+      let prevFocused = headEl.classList.contains("item--focus");
+      const obs = new MutationObserver(() => {
+        const nowFocused = headEl.classList.contains("item--focus");
+        if (nowFocused && !prevFocused) {
+          this._wasHomeActive = true;
+          // Immediate refresh + 950ms follow-up sync catches Protyle title blur -> renameDoc SQLite lag!
+          entry.wb?.markSiYuanDirty();
+          entry.wb?.refreshIfStale({ force: true, minIntervalMs: 400, followUpMs: 950 });
+          this.syncFloatingReturnButton();
+        } else if (!nowFocused && prevFocused) {
+          this._wasHomeActive = false;
+          setTimeout(() => this.syncFloatingReturnButton(), 40);
+        }
+        prevFocused = nowFocused;
+      });
+      obs.observe(headEl, { attributes: true, attributeFilter: ["class"] });
+      entry._headObserver = obs;
+    }
+
     getExistingHomeTab() {
       for (const entry of this.homeTabEntries) {
-        const headEl =
-          entry.tabModel?.tab?.headElement ||
-          (entry.element?.dataset?.id && typeof document !== "undefined"
-            ? document.querySelector(`.layout-tab-bar .item[data-id="${entry.element.dataset.id}"]`)
-            : null);
+        const headEl = this.resolveEntryHeadEl(entry);
         if (headEl && headEl.isConnected) {
           return { ...entry, headEl };
         }
@@ -29351,8 +29608,7 @@ function createSiYuanPluginClass(siyuanApi) {
     isHomeTabActive() {
       const existing = this.getExistingHomeTab();
       if (!existing) return false;
-      if (existing.headEl.classList.contains("item--focus")) return true;
-      // Also check visible element in case pane focus differs
+      if (existing.headEl) return existing.headEl.classList.contains("item--focus");
       return Boolean(existing.element && existing.element.offsetParent !== null);
     }
 
@@ -29385,6 +29641,18 @@ function createSiYuanPluginClass(siyuanApi) {
       return true;
     }
 
+    checkHomeTabReturnRefresh() {
+      const isHome = this.isHomeTabActive();
+      const justReturned = isHome && !this._wasHomeActive;
+      this._wasHomeActive = isHome;
+      if (justReturned) {
+        for (const wb of this.activeInstances) {
+          wb.markSiYuanDirty();
+          wb.refreshIfStale({ force: true, minIntervalMs: 400, followUpMs: 950 });
+        }
+      }
+    }
+
     syncFloatingReturnButton() {
       const firstWb = Array.from(this.activeInstances)[0];
       const settings = firstWb?.store?.state?.settings;
@@ -29406,8 +29674,11 @@ function createSiYuanPluginClass(siyuanApi) {
         const alreadyActive = existing.headEl.classList.contains("item--focus");
         if (!alreadyActive) {
           existing.headEl.click();
+          existing.wb?.markSiYuanDirty();
+          existing.wb?.refreshIfStale({ force: true, minIntervalMs: 400, followUpMs: 950 });
         } else if (toOverviewIfFocused && existing.wb?.store) {
           existing.wb.store.setWorkspaceTab("overview");
+          existing.wb?.refreshIfStale({ minIntervalMs: 1500 });
         }
         setTimeout(() => this.syncFloatingReturnButton(), 60);
         return;
@@ -29440,15 +29711,27 @@ function createSiYuanPluginClass(siyuanApi) {
     }
 
     onunload() {
+      if (this._wsSyncTimer) {
+        clearTimeout(this._wsSyncTimer);
+        this._wsSyncTimer = null;
+      }
       if (this.eventBus?.off) {
         this.eventBus.off("switch-protyle", this._onSwitchProtyle);
         this.eventBus.off("loaded-protyle-static", this._onSwitchProtyle);
+        this.eventBus.off("ws-main", this._onWsMain);
       }
       if (typeof document !== "undefined") {
         document.removeEventListener("click", this._onGlobalClick, true);
       }
       if (typeof window !== "undefined") {
         window.removeEventListener("resize", this._onResize);
+        window.removeEventListener("focus", this._onWindowFocus);
+      }
+      for (const entry of this.homeTabEntries) {
+        if (entry._headObserver) {
+          entry._headObserver.disconnect();
+          entry._headObserver = null;
+        }
       }
       if (this._floatingBtn) {
         this._floatingBtn.remove();
@@ -29550,6 +29833,8 @@ if (typeof module !== "undefined" && module.exports && typeof require === "funct
       createDefaultState,
       createSiYuanPluginClass,
       formatISODate,
+      formatLocalSiYuanTimestamp,
+      formatSiYuanUpdated,
       addDaysISO,
       diffDaysISO,
       buildMonthGrid,

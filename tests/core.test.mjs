@@ -1508,3 +1508,101 @@ test("SiYuanBridge live-mode (isSiYuan:true) queries execute cleanly without Ref
   const found = await bridge.searchDocs("测试", 10);
   assert.ok(Array.isArray(found));
 });
+
+test("Daily Note creation immediately refreshes calendar dots, notebook docCount & prevents duplicates during SQLite lag", async () => {
+  const bridge = new runtime.SiYuanBridge({ loadData: async () => null, saveData: async () => {} }, { showMessage: () => {} });
+  bridge.isSiYuan = true;
+  let createCalls = 0;
+  bridge.post = async (url) => {
+    if (url === "/api/notebook/lsNotebooks") {
+      return { code: 0, data: { notebooks: [{ id: "nb-daily", name: "Daily Note", closed: false }] } };
+    }
+    if (url === "/api/filetree/createDocWithMd") {
+      createCalls++;
+      return { code: 0, data: `daily-doc-${createCalls}` };
+    }
+    // Simulate SiYuan async SQLite index lag: SQL still returns empty right after createDocWithMd!
+    if (url === "/api/query/sql") {
+      return { code: 0, data: [] };
+    }
+    return { code: 0, data: null };
+  };
+  bridge.openDoc = async () => {};
+
+  const docId1 = await bridge.openOrCreateDailyNote("nb-daily", "2026-12-27");
+  assert.equal(docId1, "daily-doc-1");
+
+  // 1. Calendar immediately lights up 2026-12-27 despite stale SQLite!
+  const calMap = await bridge.getDailyNoteDatesForMonth(2026, 11, "nb-daily");
+  assert.equal(calMap.get("2026-12-27"), "daily-doc-1");
+
+  // 2. Notebooks overview immediately reflects docCount = 1 & recentDocs contains 2026-12-27!
+  const overview = await bridge.queryNotebooksOverview(3);
+  assert.equal(overview[0].docCount, 1);
+  assert.equal(overview[0].recentDocs[0].id, "daily-doc-1");
+
+  // 3. Clicking Daily Note again within the lag window reuses daily-doc-1 without creating a duplicate!
+  const docId2 = await bridge.openOrCreateDailyNote("nb-daily", "2026-12-27");
+  assert.equal(docId2, "daily-doc-1");
+  assert.equal(createCalls, 1);
+});
+
+test("Local SiYuan timestamp (no 8h UTC drift) & renamed doc immediately replaces stale untitled title", async () => {
+  // 1. Local timestamp formats current wall-clock time as "刚刚", never UTC "-8小时前"
+  const stamp = runtime.formatLocalSiYuanTimestamp(new Date());
+  assert.equal(stamp.length, 14);
+  assert.equal(runtime.formatSiYuanUpdated(stamp), "刚刚");
+
+  // 2. Simulate creating "未命名笔记 2026-12-27", renaming it in SiYuan to "资政报告结构骨架图", and returning to workbench
+  const bridge = new runtime.SiYuanBridge({ loadData: async () => null, saveData: async () => {} }, { showMessage: () => {} });
+  bridge.isSiYuan = true;
+  let sqliteIndexedRenamed = false;
+  bridge.post = async (url) => {
+    if (url === "/api/notebook/lsNotebooks") {
+      return { code: 0, data: { notebooks: [{ id: "nb-life", name: "个人记录", closed: false }] } };
+    }
+    if (url === "/api/filetree/createDocWithMd") {
+      return { code: 0, data: "doc-zzbg" };
+    }
+    if (url === "/api/query/sql") {
+      if (!sqliteIndexedRenamed) return { code: 0, data: [] };
+      return {
+        code: 0,
+        data: [
+          {
+            id: "doc-zzbg",
+            box: "nb-life",
+            content: "资政报告结构骨架图",
+            hpath: "/资政报告结构骨架图",
+            path: "/doc-zzbg.sy",
+            updated: runtime.formatLocalSiYuanTimestamp(new Date()),
+            ial: "",
+          },
+        ],
+      };
+    }
+    return { code: 0, data: null };
+  };
+  bridge.openDoc = async () => {};
+
+  const docId = await bridge.createDoc("nb-life", "", "", { openAfter: true });
+  assert.equal(docId, "doc-zzbg");
+
+  // Right after creation (SQLite lag): pending entry shows local timestamp ("刚刚"), NOT "8小时前"!
+  const beforeRename = await bridge.queryNotebookDocs("nb-life", "", 50);
+  assert.equal(beforeRename.length, 1);
+  assert.equal(runtime.formatSiYuanUpdated(beforeRename[0].updated), "刚刚");
+
+  // When SiYuan broadcasts ws-main rename before SQLite flushes, pending overlay updates immediately!
+  bridge.patchPendingCreatedDoc({ id: "doc-zzbg", title: "资政报告结构骨架图" });
+  const patched = await bridge.queryNotebookDocs("nb-life", "", 50);
+  assert.equal(patched[0].content, "资政报告结构骨架图");
+  assert.equal(patched[0].hpath, "/资政报告结构骨架图");
+
+  // Once SQLite indexes the renamed doc, SQLite row wins and retires _pendingCreatedDocs cleanly!
+  sqliteIndexedRenamed = true;
+  const afterSql = await bridge.queryNotebookDocs("nb-life", "", 50);
+  assert.equal(afterSql.length, 1);
+  assert.equal(afterSql[0].content, "资政报告结构骨架图");
+  assert.equal(bridge._pendingCreatedDocs.has("doc-zzbg"), false);
+});

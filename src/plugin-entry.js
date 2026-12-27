@@ -15,8 +15,44 @@ export function createSiYuanPluginClass(siyuanApi) {
       this.homeTabEntries = new Set(); // { tabModel, wb, element }
       this._floatingBtn = null;
       this._floatingObserver = null;
-      this._onSwitchProtyle = () => this.syncFloatingReturnButton();
-      this._onGlobalClick = () => setTimeout(() => this.syncFloatingReturnButton(), 40);
+      this._wsSyncTimer = null;
+      this._wasHomeActive = true;
+      this._onSwitchProtyle = () => {
+        this.syncFloatingReturnButton();
+        this.checkHomeTabReturnRefresh();
+      };
+      this._onWsMain = (evt) => {
+        const cmd = String(evt?.detail?.cmd || "").toLowerCase();
+        // Refresh automatically whenever SiYuan creates/deletes/renames/moves docs, notebooks, or Daily Notes!
+        if (/^(create|createdailynote|removedoc|remove|rename|renamedoc|move|createnotebook|removenotebook|renamenotebook|opennotebook|closenotebook|reloadfiletree|syncmergeresult)$/.test(cmd)) {
+          const payload = evt?.detail?.data;
+          for (const wb of this.activeInstances) {
+            if (cmd === "rename" || cmd === "renamedoc") {
+              wb.bridge?.patchPendingCreatedDoc?.(payload);
+            } else if (cmd === "removedoc" || cmd === "remove") {
+              wb.bridge?.clearPendingCreatedDocs?.(payload?.id || "");
+            } else if (cmd === "move" || cmd === "reloadfiletree" || cmd === "syncmergeresult") {
+              wb.bridge?.clearPendingCreatedDocs?.();
+            }
+            wb.markSiYuanDirty();
+          }
+          if (this.isHomeTabActive()) {
+            clearTimeout(this._wsSyncTimer);
+            this._wsSyncTimer = setTimeout(() => {
+              for (const wb of this.activeInstances) wb.refreshIfStale({ force: true, minIntervalMs: 300 });
+            }, 650);
+          }
+        }
+      };
+      this._onGlobalClick = () => setTimeout(() => {
+        this.syncFloatingReturnButton();
+        this.checkHomeTabReturnRefresh();
+      }, 45);
+      this._onWindowFocus = () => {
+        if (this.isHomeTabActive()) {
+          for (const wb of this.activeInstances) wb.refreshIfStale({ minIntervalMs: 1500 });
+        }
+      };
       this._onResize = () => this.syncFloatingReturnButton();
 
       this.addIcons(TOPBAR_ICON_SVG);
@@ -35,6 +71,7 @@ export function createSiYuanPluginClass(siyuanApi) {
           pluginSelf.activeInstances.add(wb);
           pluginSelf.homeTabEntries.add(entry);
           wb.mount().then(() => {
+            pluginSelf.attachHomeTabObserver(entry);
             pluginSelf.syncFloatingReturnButton();
             wb.store.subscribe((scope) => {
               if (scope === "settings" || scope === "theme" || scope === "all") {
@@ -44,6 +81,10 @@ export function createSiYuanPluginClass(siyuanApi) {
           });
         },
         destroy() {
+          if (this._carrotEntry?._headObserver) {
+            this._carrotEntry._headObserver.disconnect();
+            this._carrotEntry._headObserver = null;
+          }
           if (this._carrotWb) {
             pluginSelf.activeInstances.delete(this._carrotWb);
             this._carrotWb.destroy();
@@ -67,12 +108,14 @@ export function createSiYuanPluginClass(siyuanApi) {
       if (this.eventBus?.on) {
         this.eventBus.on("switch-protyle", this._onSwitchProtyle);
         this.eventBus.on("loaded-protyle-static", this._onSwitchProtyle);
+        this.eventBus.on("ws-main", this._onWsMain);
       }
       if (typeof document !== "undefined") {
         document.addEventListener("click", this._onGlobalClick, true);
       }
       if (typeof window !== "undefined") {
         window.addEventListener("resize", this._onResize);
+        window.addEventListener("focus", this._onWindowFocus);
       }
     }
 
@@ -110,13 +153,45 @@ export function createSiYuanPluginClass(siyuanApi) {
       }
     }
 
+    resolveEntryHeadEl(entry) {
+      return (
+        entry?.tabModel?.tab?.headElement ||
+        (entry?.element?.dataset?.id && typeof document !== "undefined"
+          ? document.querySelector(`.layout-tab-bar .item[data-id="${entry.element.dataset.id}"]`)
+          : null)
+      );
+    }
+
+    attachHomeTabObserver(entry, retry = 0) {
+      if (!entry || typeof MutationObserver === "undefined") return;
+      const headEl = this.resolveEntryHeadEl(entry);
+      if (!headEl) {
+        if (retry < 8) setTimeout(() => this.attachHomeTabObserver(entry, retry + 1), 150);
+        return;
+      }
+      if (entry._headObserver) entry._headObserver.disconnect();
+      let prevFocused = headEl.classList.contains("item--focus");
+      const obs = new MutationObserver(() => {
+        const nowFocused = headEl.classList.contains("item--focus");
+        if (nowFocused && !prevFocused) {
+          this._wasHomeActive = true;
+          // Immediate refresh + 950ms follow-up sync catches Protyle title blur -> renameDoc SQLite lag!
+          entry.wb?.markSiYuanDirty();
+          entry.wb?.refreshIfStale({ force: true, minIntervalMs: 400, followUpMs: 950 });
+          this.syncFloatingReturnButton();
+        } else if (!nowFocused && prevFocused) {
+          this._wasHomeActive = false;
+          setTimeout(() => this.syncFloatingReturnButton(), 40);
+        }
+        prevFocused = nowFocused;
+      });
+      obs.observe(headEl, { attributes: true, attributeFilter: ["class"] });
+      entry._headObserver = obs;
+    }
+
     getExistingHomeTab() {
       for (const entry of this.homeTabEntries) {
-        const headEl =
-          entry.tabModel?.tab?.headElement ||
-          (entry.element?.dataset?.id && typeof document !== "undefined"
-            ? document.querySelector(`.layout-tab-bar .item[data-id="${entry.element.dataset.id}"]`)
-            : null);
+        const headEl = this.resolveEntryHeadEl(entry);
         if (headEl && headEl.isConnected) {
           return { ...entry, headEl };
         }
@@ -127,8 +202,7 @@ export function createSiYuanPluginClass(siyuanApi) {
     isHomeTabActive() {
       const existing = this.getExistingHomeTab();
       if (!existing) return false;
-      if (existing.headEl.classList.contains("item--focus")) return true;
-      // Also check visible element in case pane focus differs
+      if (existing.headEl) return existing.headEl.classList.contains("item--focus");
       return Boolean(existing.element && existing.element.offsetParent !== null);
     }
 
@@ -161,6 +235,18 @@ export function createSiYuanPluginClass(siyuanApi) {
       return true;
     }
 
+    checkHomeTabReturnRefresh() {
+      const isHome = this.isHomeTabActive();
+      const justReturned = isHome && !this._wasHomeActive;
+      this._wasHomeActive = isHome;
+      if (justReturned) {
+        for (const wb of this.activeInstances) {
+          wb.markSiYuanDirty();
+          wb.refreshIfStale({ force: true, minIntervalMs: 400, followUpMs: 950 });
+        }
+      }
+    }
+
     syncFloatingReturnButton() {
       const firstWb = Array.from(this.activeInstances)[0];
       const settings = firstWb?.store?.state?.settings;
@@ -182,8 +268,11 @@ export function createSiYuanPluginClass(siyuanApi) {
         const alreadyActive = existing.headEl.classList.contains("item--focus");
         if (!alreadyActive) {
           existing.headEl.click();
+          existing.wb?.markSiYuanDirty();
+          existing.wb?.refreshIfStale({ force: true, minIntervalMs: 400, followUpMs: 950 });
         } else if (toOverviewIfFocused && existing.wb?.store) {
           existing.wb.store.setWorkspaceTab("overview");
+          existing.wb?.refreshIfStale({ minIntervalMs: 1500 });
         }
         setTimeout(() => this.syncFloatingReturnButton(), 60);
         return;
@@ -216,15 +305,27 @@ export function createSiYuanPluginClass(siyuanApi) {
     }
 
     onunload() {
+      if (this._wsSyncTimer) {
+        clearTimeout(this._wsSyncTimer);
+        this._wsSyncTimer = null;
+      }
       if (this.eventBus?.off) {
         this.eventBus.off("switch-protyle", this._onSwitchProtyle);
         this.eventBus.off("loaded-protyle-static", this._onSwitchProtyle);
+        this.eventBus.off("ws-main", this._onWsMain);
       }
       if (typeof document !== "undefined") {
         document.removeEventListener("click", this._onGlobalClick, true);
       }
       if (typeof window !== "undefined") {
         window.removeEventListener("resize", this._onResize);
+        window.removeEventListener("focus", this._onWindowFocus);
+      }
+      for (const entry of this.homeTabEntries) {
+        if (entry._headObserver) {
+          entry._headObserver.disconnect();
+          entry._headObserver = null;
+        }
       }
       if (this._floatingBtn) {
         this._floatingBtn.remove();

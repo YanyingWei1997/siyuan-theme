@@ -1593,6 +1593,7 @@ export class ModalManager {
           if (!created?.folderDoc) return;
           this.close();
           await actions.refreshSiYuanData();
+          actions.schedulePostMutationSync?.(950);
           actions.openNotebookWorkspace(parentNb, { hpath: created.folderDoc.hpath });
           bridge.notify(`已在「${parentNb.name}」下新建子本「${cleanName}」✓`);
           return;
@@ -1617,6 +1618,7 @@ export class ModalManager {
         }
         this.close();
         await actions.refreshSiYuanData();
+        actions.schedulePostMutationSync?.(950);
         if (store.state.activeWorkspaceTab === "notebooks") {
           actions.openNotebookWorkspace(created, { hpath: "" });
         }
@@ -1794,7 +1796,8 @@ export class ModalManager {
       const id = await bridge.createDoc(nbId, title, "", { openAfter: true, subDir });
       if (id) {
         this.close();
-        this.ctx.actions.refreshSiYuanData();
+        await this.ctx.actions.refreshSiYuanData();
+        this.ctx.actions.schedulePostMutationSync?.(950);
       }
     };
 
@@ -4718,6 +4721,7 @@ export class ModalManager {
             if (docId) {
               this.close();
               await actions.refreshSiYuanData();
+              actions.schedulePostMutationSync?.(950);
             }
           },
         }));
@@ -4801,6 +4805,7 @@ export class ModalManager {
             if (docId) {
               this.close();
               await actions.refreshSiYuanData();
+              actions.schedulePostMutationSync?.(950);
             }
           },
         }));
