@@ -30,6 +30,45 @@ export class TasksWorkspaceComponent {
     this.viewMenuOpen = false;
     this.dragTaskId = null;
     this.colSortDesc = {};
+    this.quickInputVal = "";
+    this.aiParsing = false;
+    this.pendingBatch = null; // { source, items: [{ ...task, keep: true }] }
+    this.batchSelectMode = false;
+    this.selectedTaskIds = new Set();
+    this.lastDeletedTasks = [];
+  }
+
+  deleteTasksWithUndo(taskList = [], container = null) {
+    const { store, bridge } = this.ctx;
+    const valid = (taskList || []).filter((t) => t && t.id);
+    if (!valid.length) return;
+    this.lastDeletedTasks = valid.map((t) => ({ ...t }));
+    const idSet = new Set(valid.map((t) => t.id));
+    valid.forEach((t) => this.selectedTaskIds.delete(t.id));
+    store.mutate((s) => {
+      s.tasks = (s.tasks || []).filter((t) => !idSet.has(t.id));
+      if (idSet.has(s.focus.taskId)) {
+        s.focus.taskId = s.tasks.find((t) => t.status !== "done")?.id || "";
+        s.focus.running = false;
+      }
+    }, "tasks");
+    bridge.notify(valid.length === 1 ? `已删除任务「${valid[0].title}」（可点顶部撤销）` : `已批量删除 ${valid.length} 项任务（可点顶部撤销）`);
+    if (container && container.isConnected) this.render(container);
+  }
+
+  undoLastDelete(container = null) {
+    const { store, bridge } = this.ctx;
+    if (!this.lastDeletedTasks.length) return;
+    const restored = this.lastDeletedTasks.map((t) => ({ ...t, updatedAt: Date.now() }));
+    this.lastDeletedTasks = [];
+    store.mutate((s) => {
+      const existing = new Set((s.tasks || []).map((t) => t.id));
+      for (let i = restored.length - 1; i >= 0; i--) {
+        if (!existing.has(restored[i].id)) s.tasks.unshift(restored[i]);
+      }
+    }, "tasks");
+    bridge.notify(`已撤销并恢复 ${restored.length} 项任务 ✓`);
+    if (container && container.isConnected) this.render(container);
   }
 
   matchesBaseFilters(task, ui) {
@@ -184,6 +223,21 @@ export class TasksWorkspaceComponent {
     }
     headTools.appendChild(viewWrap);
 
+    // Batch Select & Delete toggle button (easy bulk cleanup!)
+    headTools.appendChild(
+      el("button", {
+        className: `ch-filter-pill-btn ${this.batchSelectMode ? "is-active" : ""}`,
+        type: "button",
+        title: "多选任务以批量删除或批量标为完成",
+        text: this.batchSelectMode ? "退出多选" : "批量管理",
+        onClick: () => {
+          this.batchSelectMode = !this.batchSelectMode;
+          if (!this.batchSelectMode) this.selectedTaskIds.clear();
+          this.render(container);
+        },
+      })
+    );
+
     // Quick add task button
     headTools.appendChild(
       el("button", {
@@ -234,6 +288,20 @@ export class TasksWorkspaceComponent {
           el("button", {
             className: "ch-dropdown-item",
             type: "button",
+            text: "一键清理所有已完成任务",
+            onClick: () => {
+              this.moreMenuOpen = false;
+              const doneTasks = (store.state.tasks || []).filter((t) => t.status === "done");
+              if (!doneTasks.length) {
+                bridge.notify("当前没有已完成的任务");
+                return;
+              }
+              this.deleteTasksWithUndo(doneTasks, container);
+            },
+          }),
+          el("button", {
+            className: "ch-dropdown-item",
+            type: "button",
             text: "清除全部筛选条件",
             onClick: () => {
               this.moreMenuOpen = false;
@@ -256,41 +324,319 @@ export class TasksWorkspaceComponent {
     header.appendChild(headTools);
     container.appendChild(header);
 
-    /* Quick Inline Task Add + AI Parse Strip */
-    let quickTaskVal = "";
+    /* Quick Multi-Task AI Parse Strip (supports single sentence OR pasted multi-line/numbered lists!) */
     let quickInp;
-    const quickAdd = async (useAi = false) => {
-      const txt = (quickTaskVal || "").trim();
+    const runQuickParse = async ({ forcePreview = false } = {}) => {
+      if (this.aiParsing) return;
+      const txt = (this.quickInputVal || "").trim();
       if (!txt) { quickInp?.focus(); return; }
-      if (useAi && this.ctx.ai) {
-        const res = await this.ctx.ai.parseTask(txt);
-        store.addTask(res.data);
-        bridge.notify(`${res.source === "ai" ? "✨ AI" : "⚡"} 已智能添加任务：${res.data.title}`);
-      } else {
-        const res = await this.ctx.ai.parseTask(txt);
-        store.addTask(res.data);
-        bridge.notify(`已添加任务：${res.data.title}`);
+      this.aiParsing = true;
+      this.render(container);
+      try {
+        const res = await this.ctx.ai.parseTasksBatch(txt);
+        const parsedItems = (res?.items || (res?.data ? [res.data] : [])).filter((x) => x && x.title);
+        if (!parsedItems.length) {
+          bridge.notify("未识别出有效待办任务，请换个写法试试", true);
+          return;
+        }
+        // Single clean task (when not forcing preview) -> add straight away; multi-task (>=2) -> open review tray!
+        if (!forcePreview && parsedItems.length === 1) {
+          const t = parsedItems[0];
+          store.addTask(t);
+          this.quickInputVal = "";
+          this.pendingBatch = null;
+          bridge.notify(
+            `${res.source === "ai" ? "✨ AI" : "⚡"} 已添加：${t.title}${t.dueDate ? `（截止 ${t.dueDate}）` : ""}`
+          );
+        } else {
+          this.pendingBatch = {
+            source: res.source || "local",
+            items: parsedItems.map((it) => ({ ...it, keep: true })),
+          };
+          bridge.notify(
+            `${res.source === "ai" ? "✨ AI" : "⚡"} 已拆解出 ${parsedItems.length} 项待办，请核对勾选后一键入库`
+          );
+        }
+      } finally {
+        this.aiParsing = false;
+        this.render(container);
       }
-      quickTaskVal = "";
-      if (quickInp) quickInp.value = "";
     };
-    quickInp = el("input", {
-      className: "ch-input ch-qe-ai-input",
-      type: "text",
-      placeholder: "快速添加任务，如「周五前完成银行年报数据清洗 高优先 科研论文」（回车自动识别日期与分类）...",
-      onInput: (e) => { quickTaskVal = e.target.value; },
-      onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) quickAdd(true); },
+
+    const lineCnt = Math.min(4, Math.max(1, String(this.quickInputVal || "").split("\n").length));
+    quickInp = el("textarea", {
+      className: "ch-input ch-qe-ai-input ch-task-quick-textarea",
+      rows: lineCnt,
+      placeholder: "输入单条或直接粘贴多条待办 / 群通知（如「1. 明天交咨政报告高优  2. 周五前整理期末名单  3. 下周二报销发票」），多条自动进入核对清单...",
+      value: this.quickInputVal,
+      onInput: (e) => {
+        this.quickInputVal = e.target.value;
+        const rows = Math.min(5, Math.max(1, e.target.value.split("\n").length));
+        e.target.rows = rows;
+      },
+      onKeydown: (e) => {
+        if (e.key === "Enter" && !e.isComposing) {
+          const isMultiLine = this.quickInputVal.includes("\n");
+          if (e.metaKey || e.ctrlKey || (!e.shiftKey && !isMultiLine)) {
+            e.preventDefault();
+            runQuickParse({ forcePreview: false });
+          }
+        }
+      },
     });
     container.appendChild(
       el("div", { className: "ch-task-quick-bar" }, [
         quickInp,
-        el("button", {
-          className: "ch-gantt-btn is-primary",
-          type: "button",
-          onClick: () => quickAdd(true),
-        }, [el("span", { className: "ch-btn-icon-sm", html: ICONS.sparkles }), el("span", { text: "AI 添加" })]),
+        el("div", { className: "ch-task-quick-acts" }, [
+          el("button", {
+            className: "ch-gantt-btn",
+            type: "button",
+            disabled: this.aiParsing,
+            title: "先拆解并预览确认，勾选修改后再写入待办看板",
+            text: "拆解预览",
+            onClick: () => runQuickParse({ forcePreview: true }),
+          }),
+          el("button", {
+            className: "ch-gantt-btn is-primary",
+            type: "button",
+            disabled: this.aiParsing,
+            onClick: () => runQuickParse({ forcePreview: false }),
+          }, [
+            el("span", { className: "ch-btn-icon-sm", html: ICONS.sparkles }),
+            el("span", { text: this.aiParsing ? "AI 拆解中..." : "AI 智能添加" }),
+          ]),
+        ]),
       ])
     );
+
+    /* Inline Undo Strip right after deleting any task(s) */
+    if (this.lastDeletedTasks.length) {
+      const undoTxt = this.lastDeletedTasks.length === 1
+        ? `已删除任务「${this.lastDeletedTasks[0].title}」`
+        : `已删除 ${this.lastDeletedTasks.length} 项任务`;
+      container.appendChild(
+        el("div", { className: "ch-task-undo-bar" }, [
+          el("span", { text: undoTxt }),
+          el("div", { className: "ch-task-undo-acts" }, [
+            el("button", {
+              className: "ch-mini-text-btn is-accent",
+              type: "button",
+              text: "撤销删除",
+              onClick: () => this.undoLastDelete(container),
+            }),
+            el("button", {
+              className: "ch-mini-text-btn",
+              type: "button",
+              text: "关闭",
+              onClick: () => {
+                this.lastDeletedTasks = [];
+                this.render(container);
+              },
+            }),
+          ]),
+        ])
+      );
+    }
+
+    /* Inline Multi-Task AI Review Tray (prevents garbled/unwanted tasks from ever polluting the board!) */
+    if (this.pendingBatch && this.pendingBatch.items?.length) {
+      const items = this.pendingBatch.items;
+      const keptCount = items.filter((it) => it.keep !== false && it.title?.trim()).length;
+      const cats = store.state.categories || [];
+      const activeProjs = (store.state.projects || []).filter((p) => p.status !== "archived");
+
+      container.appendChild(
+        el("div", { className: "ch-task-batch-review" }, [
+          el("div", { className: "ch-task-br-head" }, [
+            el("div", { className: "ch-task-br-title" }, [
+              el("span", {
+                className: "ch-ai-source-tag",
+                text: this.pendingBatch.source === "ai" ? "✨ AI 多条拆解" : "⚡ 本地拆解",
+              }),
+              el("strong", { text: `共拆出 ${items.length} 项待办（可先改标题/日期/删错条，再一键写入）` }),
+            ]),
+            el("button", {
+              className: "ch-mini-text-btn",
+              type: "button",
+              text: "取消",
+              onClick: () => {
+                this.pendingBatch = null;
+                this.render(container);
+              },
+            }),
+          ]),
+          el("div", { className: "ch-task-br-list" }, items.map((it, idx) =>
+            el("div", { className: `ch-task-br-row ${it.keep === false ? "is-skipped" : ""}` }, [
+              el("input", {
+                className: "ch-cr-outline-chk",
+                type: "checkbox",
+                checked: it.keep !== false,
+                onChange: (e) => {
+                  it.keep = e.target.checked;
+                  this.render(container);
+                },
+              }),
+              el("input", {
+                className: "ch-input ch-task-br-inp",
+                type: "text",
+                placeholder: "任务标题...",
+                value: it.title || "",
+                onInput: (e) => { it.title = e.target.value; },
+              }),
+              el("input", {
+                className: "ch-input ch-task-br-date",
+                type: "date",
+                title: "截止日期",
+                value: it.dueDate || "",
+                onChange: (e) => {
+                  it.dueDate = e.target.value;
+                  if (it.dueDate && !it.scheduledDate) it.scheduledDate = today;
+                },
+              }),
+              el("select", {
+                className: "ch-input ch-task-br-sel",
+                title: "优先级",
+                onChange: (e) => { it.priority = e.target.value; },
+              }, [
+                ["high", "高优"],
+                ["medium", "中优"],
+                ["low", "低优"],
+                ["none", "无"],
+              ].map(([k, l]) => el("option", { value: k, text: l, selected: (it.priority || "medium") === k }))),
+              el("select", {
+                className: "ch-input ch-task-br-sel",
+                title: "分类",
+                onChange: (e) => { it.categoryId = e.target.value; },
+              }, [
+                el("option", { value: "", text: "未分类", selected: !it.categoryId }),
+                ...cats.map((c) => el("option", { value: c.id, text: c.name, selected: it.categoryId === c.id })),
+              ]),
+              activeProjs.length
+                ? el("select", {
+                    className: "ch-input ch-task-br-sel",
+                    title: "所属项目",
+                    onChange: (e) => { it.projectId = e.target.value; },
+                  }, [
+                    el("option", { value: "", text: "无项目", selected: !it.projectId }),
+                    ...activeProjs.map((p) => el("option", { value: p.id, text: p.name, selected: it.projectId === p.id })),
+                  ])
+                : null,
+              el("button", {
+                className: "ch-task-act-btn is-danger",
+                type: "button",
+                title: "移除此条",
+                html: ICONS.trash,
+                onClick: () => {
+                  items.splice(idx, 1);
+                  if (!items.length) this.pendingBatch = null;
+                  this.render(container);
+                },
+              }),
+            ])
+          )),
+          el("div", { className: "ch-task-br-foot" }, [
+            el("button", {
+              className: "ch-mini-text-btn",
+              type: "button",
+              text: "+ 手动补一条",
+              onClick: () => {
+                items.push({ title: "", priority: "medium", dueDate: "", scheduledDate: "", categoryId: "", projectId: "", notes: "", keep: true });
+                this.render(container);
+              },
+            }),
+            el("button", {
+              className: "ch-gantt-btn is-primary",
+              type: "button",
+              disabled: keptCount === 0,
+              text: `✓ 确认写入已选（${keptCount} 项）`,
+              onClick: () => {
+                const toAdd = items.filter((x) => x.keep !== false && String(x.title || "").trim());
+                toAdd.forEach((x) => {
+                  const { keep, ...clean } = x;
+                  store.addTask({ ...clean, title: String(clean.title).trim() });
+                });
+                this.pendingBatch = null;
+                this.quickInputVal = "";
+                bridge.notify(`已成功添加 ${toAdd.length} 项待办任务 ✓`);
+                this.render(container);
+              },
+            }),
+          ]),
+        ])
+      );
+    }
+
+    /* Batch Select Action Strip */
+    if (this.batchSelectMode) {
+      const selCount = this.selectedTaskIds.size;
+      const doneCount = (store.state.tasks || []).filter((t) => t.status === "done").length;
+      container.appendChild(
+        el("div", { className: "ch-task-batch-bar" }, [
+          el("span", { className: "ch-task-batch-info", text: `批量管理模式 · 已勾选 ${selCount} 项` }),
+          el("div", { className: "ch-task-batch-acts" }, [
+            el("button", {
+              className: "ch-mini-text-btn",
+              type: "button",
+              text: "全选当前",
+              onClick: () => {
+                visibleTasks.forEach((t) => this.selectedTaskIds.add(t.id));
+                this.render(container);
+              },
+            }),
+            selCount > 0
+              ? el("button", {
+                  className: "ch-mini-text-btn",
+                  type: "button",
+                  text: "清空勾选",
+                  onClick: () => {
+                    this.selectedTaskIds.clear();
+                    this.render(container);
+                  },
+                })
+              : null,
+            selCount > 0
+              ? el("button", {
+                  className: "ch-mini-text-btn is-accent",
+                  type: "button",
+                  text: `批量完成 (${selCount})`,
+                  onClick: () => {
+                    const ids = new Set(this.selectedTaskIds);
+                    store.mutate((s) => {
+                      s.tasks.forEach((t) => {
+                        if (ids.has(t.id)) { t.status = "done"; t.updatedAt = Date.now(); }
+                      });
+                    }, "tasks");
+                    this.selectedTaskIds.clear();
+                    bridge.notify(`已批量完成 ${ids.size} 项任务 ✓`);
+                  },
+                })
+              : null,
+            selCount > 0
+              ? el("button", {
+                  className: "ch-mini-text-btn is-danger-hover",
+                  type: "button",
+                  text: `批量删除 (${selCount})`,
+                  onClick: () => {
+                    const toDel = (store.state.tasks || []).filter((t) => this.selectedTaskIds.has(t.id));
+                    this.deleteTasksWithUndo(toDel, container);
+                  },
+                })
+              : null,
+            doneCount > 0
+              ? el("button", {
+                  className: "ch-mini-text-btn",
+                  type: "button",
+                  text: `清理已完成 (${doneCount})`,
+                  onClick: () => {
+                    const doneTasks = (store.state.tasks || []).filter((t) => t.status === "done");
+                    this.deleteTasksWithUndo(doneTasks, container);
+                  },
+                })
+              : null,
+          ]),
+        ])
+      );
+    }
 
     /* Filter Row 1 */
     const filterRow1 = el("div", { className: "ch-tasks-filter-row" });
@@ -576,8 +922,22 @@ export class TasksWorkspaceComponent {
           },
         });
 
-        // Top row: checkbox + title
+        // Top row: batch checkbox (when active) + complete check + title
         const topRow = el("div", { className: "ch-task-card-top" }, [
+          this.batchSelectMode
+            ? el("input", {
+                className: "ch-cr-outline-chk",
+                type: "checkbox",
+                checked: this.selectedTaskIds.has(task.id),
+                onClick: (e) => e.stopPropagation(),
+                onChange: (e) => {
+                  if (e.target.checked) this.selectedTaskIds.add(task.id);
+                  else this.selectedTaskIds.delete(task.id);
+                  const rootCard = host.closest(".ch-tasks-card");
+                  if (rootCard) this.render(rootCard);
+                },
+              })
+            : null,
           el("button", {
             className: `ch-check-btn ${task.status === "done" ? "is-checked" : ""}`,
             type: "button",
@@ -675,6 +1035,18 @@ export class TasksWorkspaceComponent {
                 actions.startFocusForTask(task.id);
               },
             }),
+            el("button", {
+              className: "ch-task-act-btn is-danger",
+              type: "button",
+              title: "删除此任务（删除后可撤销）",
+              "aria-label": `删除任务 ${task.title}`,
+              html: ICONS.trash,
+              onClick: (e) => {
+                e.stopPropagation();
+                const rootCard = host.closest(".ch-tasks-card");
+                this.deleteTasksWithUndo([task], rootCard);
+              },
+            }),
           ]),
         ]);
         card.appendChild(foot);
@@ -754,6 +1126,19 @@ export class TasksWorkspaceComponent {
         const isFocusing = focusState.taskId === task.id && focusState.running;
 
         const row = el("div", { className: `ch-agenda-row ${task.status === "done" ? "is-done" : ""}` }, [
+          this.batchSelectMode
+            ? el("input", {
+                className: "ch-cr-outline-chk",
+                type: "checkbox",
+                checked: this.selectedTaskIds.has(task.id),
+                onChange: (e) => {
+                  if (e.target.checked) this.selectedTaskIds.add(task.id);
+                  else this.selectedTaskIds.delete(task.id);
+                  const rootCard = host.closest(".ch-tasks-card");
+                  if (rootCard) this.render(rootCard);
+                },
+              })
+            : null,
           el("button", {
             className: `ch-check-btn ${task.status === "done" ? "is-checked" : ""}`,
             type: "button",
@@ -808,6 +1193,18 @@ export class TasksWorkspaceComponent {
               title: task.status === "done" ? "已完成任务" : "开始番茄钟专注",
               html: ICONS.tomato,
               onClick: () => actions.startFocusForTask(task.id),
+            }),
+            el("button", {
+              className: "ch-task-act-btn is-danger",
+              type: "button",
+              title: "删除此任务（删除后可撤销）",
+              "aria-label": `删除任务 ${task.title}`,
+              html: ICONS.trash,
+              onClick: (e) => {
+                e.stopPropagation();
+                const rootCard = host.closest(".ch-tasks-card");
+                this.deleteTasksWithUndo([task], rootCard);
+              },
             }),
           ]),
         ]);

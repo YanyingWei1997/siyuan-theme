@@ -3267,6 +3267,12 @@ html[data-theme-mode="dark"] .ch-floating-home-btn {
   background: rgba(217, 93, 76, 0.12);
 }
 
+.ch-task-act-btn.is-danger:hover:not(:disabled) {
+  border-color: var(--ch-warn);
+  color: var(--ch-warn);
+  background: var(--ch-warn-soft);
+}
+
 .ch-task-act-btn:disabled {
   opacity: 0.35;
   cursor: default;
@@ -4985,7 +4991,7 @@ html[data-theme-mode="dark"] .ch-floating-home-btn {
 /* Tasks Inline Quick-Add + AI Bar */
 .ch-task-quick-bar {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 8px;
   padding: 8px 10px;
   margin-bottom: 10px;
@@ -4998,6 +5004,163 @@ html[data-theme-mode="dark"] .ch-floating-home-btn {
   flex: 1;
   min-width: 180px;
   height: 34px;
+}
+
+.ch-task-quick-bar .ch-task-quick-textarea {
+  height: auto;
+  min-height: 34px;
+  max-height: 120px;
+  padding: 7px 10px;
+  line-height: 1.45;
+  resize: vertical;
+  font-family: inherit;
+}
+
+.ch-task-quick-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ch-task-undo-bar,
+.ch-task-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 11px;
+  margin-bottom: 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--ch-accent) 28%, var(--ch-border));
+  background: color-mix(in srgb, var(--ch-accent) 6%, var(--ch-card-base));
+  font-size: 12px;
+  color: var(--ch-text);
+}
+
+.ch-task-undo-acts,
+.ch-task-batch-acts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ch-task-batch-info {
+  font-weight: 600;
+  color: var(--ch-accent);
+}
+
+.ch-task-batch-review {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--ch-accent) 32%, var(--ch-border));
+  background: var(--ch-card-base);
+}
+
+.ch-task-br-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ch-task-br-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ch-text);
+}
+
+.ch-task-br-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ch-task-br-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--ch-border);
+  background: var(--ch-surface-subtle);
+}
+
+.ch-task-br-row.is-skipped {
+  opacity: 0.48;
+}
+
+.ch-task-br-inp {
+  flex: 1;
+  min-width: 140px;
+  height: 28px !important;
+  font-size: 12px !important;
+  padding: 0 8px !important;
+}
+
+.ch-task-br-date {
+  width: 126px !important;
+  flex: none !important;
+  height: 28px !important;
+  font-size: 11.5px !important;
+  padding: 0 6px !important;
+}
+
+.ch-task-br-sel {
+  width: 84px !important;
+  flex: none !important;
+  height: 28px !important;
+  font-size: 11.5px !important;
+  padding: 0 6px !important;
+}
+
+.ch-task-br-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--ch-border);
+}
+
+.ch-bento-task-del {
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ch-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.45;
+  transition: all 0.12s ease;
+}
+
+.ch-bento-task-del svg {
+  width: 12.5px;
+  height: 12.5px;
+}
+
+.ch-bento-task-row:hover .ch-bento-task-del {
+  opacity: 1;
+}
+
+.ch-bento-task-del:hover {
+  background: var(--ch-warn-soft);
+  color: var(--ch-warn);
 }
 
 /* Modal AI Smart Autofill Box */

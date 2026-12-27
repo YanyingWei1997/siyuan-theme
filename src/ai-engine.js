@@ -455,17 +455,35 @@ function parseChineseDate(text, defaultDate = todayISO()) {
   }
   const md = text.match(/(\d{1,2})月(\d{1,2})[日号]?/);
   if (md) {
-    const y = new Date().getFullYear();
-    return `${y}-${String(md[1]).padStart(2, "0")}-${String(md[2]).padStart(2, "0")}`;
+    const now = new Date();
+    let y = now.getFullYear();
+    const cand = `${y}-${String(md[1]).padStart(2, "0")}-${String(md[2]).padStart(2, "0")}`;
+    // If parsed date is >180 days in the past (e.g., Dec writing "1月10日"), roll over to next year
+    if (cand < addDaysISO(today, -180)) {
+      return `${y + 1}-${String(md[1]).padStart(2, "0")}-${String(md[2]).padStart(2, "0")}`;
+    }
+    return cand;
   }
+  if (/大后天/.test(text)) return addDaysISO(today, 3);
   if (/前天/.test(text)) return addDaysISO(today, -2);
   if (/昨天|昨日/.test(text)) return addDaysISO(today, -1);
   if (/后天/.test(text)) return addDaysISO(today, 2);
   if (/明天|明日/.test(text)) return addDaysISO(today, 1);
-  if (/下周/.test(text)) return addDaysISO(today, 7);
-  if (/今天|今日/.test(text)) return today;
+  if (/月底|本月底/.test(text)) {
+    const now = new Date();
+    const last = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    return `${last.getFullYear()}-${String(last.getMonth() + 1).padStart(2, "0")}-${String(last.getDate()).padStart(2, "0")}`;
+  }
 
   const wdMap = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7 };
+  const nextWdM = text.match(/下(?:周|星期)([一二三四五六日天])/);
+  if (nextWdM) {
+    const target = wdMap[nextWdM[1]];
+    const now = new Date();
+    const cur = now.getDay() === 0 ? 7 : now.getDay();
+    const delta = (7 - cur) + target;
+    return addDaysISO(today, delta);
+  }
   const wdM = text.match(/(?:本周|这周|周|星期)([一二三四五六日天])/);
   if (wdM) {
     const target = wdMap[wdM[1]];
@@ -475,7 +493,23 @@ function parseChineseDate(text, defaultDate = todayISO()) {
     if (delta < 0) delta += 7;
     return addDaysISO(today, delta);
   }
+  if (/下周/.test(text)) return addDaysISO(today, 7);
+  if (/今天|今日/.test(text)) return today;
   return defaultDate;
+}
+
+function buildCalendarReferenceForLLM() {
+  const today = todayISO();
+  const names = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+  const now = new Date(`${today}T00:00:00`);
+  const refs = [];
+  for (let i = 0; i <= 10; i++) {
+    const iso = addDaysISO(today, i);
+    const d = new Date(`${iso}T00:00:00`);
+    const tag = i === 0 ? "今天" : i === 1 ? "明天" : i === 2 ? "后天" : "";
+    refs.push(`${iso}(${names[d.getDay()]}${tag ? `/${tag}` : ""})`);
+  }
+  return `今天是 ${today}（${names[now.getDay()]}）。近期日历对照：${refs.join("、")}`;
 }
 
 function detectAccount(text) {
@@ -739,38 +773,87 @@ export function localParseReceivable(rawText) {
   };
 }
 
-export function localParseTask(rawText, categories = []) {
+export function localParseTask(rawText, categories = [], projects = []) {
   const text = String(rawText || "").trim();
-  const priority = /高优|高优先级|紧急|马上|立刻|重要|!!!/.test(text)
+  const priority = /高优|高优先级|紧急|马上|立刻|务必|加急|重要|!!!/.test(text)
     ? "high"
-    : /低优|不急|有空/.test(text)
+    : /低优|不急|有空|顺手/.test(text)
     ? "low"
     : "medium";
-  const hasDateHint = /今天|今日|明天|明日|后天|下周|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}月\d{1,2}|20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}/.test(text);
+  const hasDateHint = /今天|今日|明天|明日|后天|大后天|月底|下周|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}月\d{1,2}|20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}/.test(text);
   const dueDate = hasDateHint ? parseChineseDate(text, "") : "";
   const scheduledDate = dueDate ? (/今天|明天/.test(text) ? dueDate : todayISO()) : "";
 
   let categoryId = "";
   for (const c of categories) {
-    if (text.includes(c.name) || text.includes(c.name.slice(0, 2))) {
+    if (text.includes(c.name) || (c.name.length >= 2 && text.includes(c.name.slice(0, 2)))) {
       categoryId = c.id;
       break;
     }
   }
   if (!categoryId) {
-    if (/论文|文献|回归|数据|模型|实证/.test(text)) categoryId = categories.find((c) => /科研|论文/.test(c.name))?.id || "";
-    else if (/课|作业|试卷|学生|教案|Python/i.test(text)) categoryId = categories.find((c) => /教学|课程/.test(c.name))?.id || "";
-    else if (/报销|发票|回款|尾款|合同|开票/.test(text)) categoryId = categories.find((c) => /财务|报销/.test(c.name))?.id || "";
+    if (/论文|文献|回归|数据|模型|实证|咨政|课题|申报|开题/.test(text)) categoryId = categories.find((c) => /科研|论文|课题/.test(c.name))?.id || "";
+    else if (/课|作业|试卷|学生|教案|成绩|点名|Python/i.test(text)) categoryId = categories.find((c) => /教学|课程/.test(c.name))?.id || "";
+    else if (/报销|发票|回款|尾款|合同|开票|经费/.test(text)) categoryId = categories.find((c) => /财务|报销|经费/.test(c.name))?.id || "";
   }
 
-  const title = text
-    .replace(/^(待办|任务|todo)[:：\s]*/i, "")
+  let projectId = "";
+  for (const p of projects || []) {
+    if (p.status === "archived" || !p.name) continue;
+    if (text.includes(p.name) || (p.name.length >= 3 && text.includes(p.name.slice(0, 3)))) {
+      projectId = p.id;
+      break;
+    }
+  }
+
+  const cleaned = text
+    .replace(/^[-*+•]\s*(?:\[[ xX]\]\s*)?/, "")
+    .replace(/^(?:[\(（]?\d{1,2}[\)）.、:：\s]+|[①②③④⑤⑥⑦⑧⑨⑩]\s*)/, "")
+    .replace(/^(?:待办|任务|todo|帮我记一下|帮我加|还要|另外|顺便|还有|以及)[:：\s]*/i, "")
     .replace(/(高优先级|高优先|高优|低优先级|低优先|低优|紧急)/g, "")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 80);
+    .trim();
 
-  return { title: title || text, priority, dueDate, scheduledDate, categoryId, status: "open", notes: "" };
+  const title = (cleaned || text).slice(0, 44);
+  const notes = cleaned.length > 44 ? cleaned.slice(0, 180) : "";
+
+  return { title, priority, dueDate, scheduledDate, categoryId, projectId, status: "open", notes };
+}
+
+export function localParseTaskBatch(rawText, categories = [], projects = []) {
+  const raw = String(rawText || "").replace(/\r\n/g, "\n").trim();
+  if (!raw) return [];
+
+  // 1. Split by lines, numbered markers ("1. ", "2、", "①"), semicolons, or strong Chinese clause separators
+  let normalized = raw
+    .replace(/(?<=[^\n])\s+(?=(?:\d{1,2}[.、\)）]|[①②③④⑤⑥⑦⑧⑨⑩]|-\s*\[\s*\]))/g, "\n")
+    .replace(/[；;]+/g, "\n")
+    .replace(/(?:，|,)\s*(?=(?:另外|还有|顺便|再就是|此外|同时还要|以及))/g, "\n");
+
+  let chunks = normalized
+    .split("\n")
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2 && !/^(?:待办清单|今日待办|任务列表|需要做的事)[:：]?$/.test(s));
+
+  // 2. If still 1 long sentence with commas separating multiple dated/actionable tasks, split smartly!
+  if (chunks.length === 1 && chunks[0].length >= 18 && /[，,]/.test(chunks[0])) {
+    const sub = chunks[0].split(/[，,]+/).map((s) => s.trim()).filter((s) => s.length >= 3);
+    const hasTaskSignal = (s) =>
+      /今天|明天|后天|下周|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}月\d{1,2}|完成|提交|整理|修改|报销|开票|核对|准备|写|发|联系|跟进|确认|审核|打印|回复|预约/.test(s);
+    if (sub.length >= 2 && sub.filter(hasTaskSignal).length >= 2) {
+      chunks = sub;
+    }
+  }
+
+  const seen = new Set();
+  const out = [];
+  for (const chunk of chunks.slice(0, 20)) {
+    const item = localParseTask(chunk, categories, projects);
+    if (!item.title || seen.has(item.title)) continue;
+    seen.add(item.title);
+    out.push(item);
+  }
+  return out;
 }
 
 export class AIEngine {
@@ -1225,20 +1308,79 @@ export class AIEngine {
     return { source: "local", data: localParseReceivable(rawText) };
   }
 
-  /* 6. Task Autofill */
-  async parseTask(rawText) {
+  /* 6. Multi-Task & Single-Task Smart Batch Autofill */
+  async parseTasksBatch(rawText) {
     const categories = this.store.state.categories || [];
-    const today = todayISO();
+    const projects = (this.store.state.projects || []).filter((p) => p.status !== "archived");
+    const catIds = new Set(categories.map((c) => c.id));
+    const projIds = new Set(projects.map((p) => p.id));
+    const validPrio = new Set(["high", "medium", "low", "none"]);
+
+    const normalizeItem = (x) => {
+      const title = String(x?.title || "").replace(/^(?:\d+[.、\)）]\s*|[-*]\s*)/, "").trim().slice(0, 60);
+      if (!title) return null;
+      const dueDate = /^\d{4}-\d{2}-\d{2}$/.test(String(x?.dueDate || "")) ? x.dueDate : "";
+      const scheduledDate = /^\d{4}-\d{2}-\d{2}$/.test(String(x?.scheduledDate || ""))
+        ? x.scheduledDate
+        : dueDate
+        ? todayISO()
+        : "";
+      return {
+        title,
+        priority: validPrio.has(x?.priority) ? x.priority : "medium",
+        scheduledDate,
+        dueDate,
+        categoryId: catIds.has(x?.categoryId) ? x.categoryId : "",
+        projectId: projIds.has(x?.projectId) ? x.projectId : "",
+        status: "open",
+        notes: String(x?.notes || "").trim().slice(0, 200),
+      };
+    };
+
     if (this.isConfigured()) {
-      const sys = `你是待办任务解析助手。今天是 ${today}。可用分类：${JSON.stringify(categories.map((c) => ({ id: c.id, name: c.name })))}。
-只输出纯 JSON：{"title":"任务标题","priority":"high|medium|low|none","scheduledDate":"YYYY-MM-DD或空","dueDate":"YYYY-MM-DD或空","categoryId":"匹配分类id或空","notes":"补充备注"}`;
-      const raw = await this.callLLM(sys, rawText);
+      const calRef = buildCalendarReferenceForLLM();
+      const sys = `你是高效率待办任务拆解与排期助手。${calRef}。
+可用分类：${JSON.stringify(categories.map((c) => ({ id: c.id, name: c.name })))}
+可用项目：${JSON.stringify(projects.map((p) => ({ id: p.id, name: p.name })))}
+
+【拆解规则（必须严格遵守）】
+1. **精准拆条、绝不粘连**：用户输入可能是一句话、微信群通知、会议纪要或多条待办。有几项独立行动就拆成几条任务（1 项返回 1 个元素，多项按独立事件拆清；严禁把 3 件事合并成 1 条，也严禁把同一件事的细节硬拆成 2 条）。
+2. **标题短而清晰**：\`title\` 用动宾短语写清核心动作（6–28 字，去掉「1.」「帮我记一下」「明天前」「高优先」等前缀和日期标签），具体要求/人名/地点/材料清单写进 \`notes\`。
+3. **日期严格对照日历**：根据上方近期日历准确换算「明天/后天/本周五/下周二/X月X日」为 \`YYYY-MM-DD\`；截止日放 \`dueDate\`，未提日期则留空 \`""\`。
+4. **准确匹配优先级、分类与项目**：含紧急/务必/加急/DDL临近→\`high\`，普通→\`medium\`，不急→\`low\`；优先匹配最贴切的 \`categoryId\` 与 \`projectId\`（不匹配留空 \`""\`）。
+
+只输出纯 JSON：{"items":[{"title":"精炼任务标题","priority":"high|medium|low|none","scheduledDate":"YYYY-MM-DD或空","dueDate":"YYYY-MM-DD或空","categoryId":"","projectId":"","notes":"补充细节或空"}]}`;
+      const raw = await this.callLLM(sys, String(rawText || "").slice(0, 6000), { timeoutMs: 60000, temperature: 0.15 });
       const parsed = safeParseJson(raw);
-      if (parsed && typeof parsed === "object" && parsed.title) {
-        return { source: "ai", data: parsed };
+      const rawArr = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.items)
+        ? parsed.items
+        : Array.isArray(parsed?.tasks)
+        ? parsed.tasks
+        : parsed?.title
+        ? [parsed]
+        : null;
+      if (rawArr && rawArr.length) {
+        const seen = new Set();
+        const items = [];
+        for (const row of rawArr.slice(0, 25)) {
+          const item = normalizeItem(row);
+          if (item && !seen.has(item.title)) {
+            seen.add(item.title);
+            items.push(item);
+          }
+        }
+        if (items.length) return { source: "ai", items, data: items[0] };
       }
     }
-    return { source: "local", data: localParseTask(rawText, categories) };
+    const localItems = localParseTaskBatch(rawText, categories, projects);
+    const items = localItems.length ? localItems : [localParseTask(rawText, categories, projects)];
+    return { source: "local", items, data: items[0] };
+  }
+
+  async parseTask(rawText) {
+    return this.parseTasksBatch(rawText);
   }
 
   /* 7. Overview Omnibox Router — automatically detects intent across all 5 domains! */
@@ -1247,7 +1389,8 @@ export class AIEngine {
     if (!text) return null;
 
     if (this.isConfigured()) {
-      const today = todayISO();
+      const calRef = buildCalendarReferenceForLLM();
+      const categories = (this.store.state.categories || []).map((c) => ({ id: c.id, name: c.name }));
       const grants = (this.store.state.grants || []).map((g) => ({ id: g.id, name: g.name, source: g.source, cats: (g.categories || []).map((c) => ({ id: c.id, name: c.name })) }));
       const recs = (this.store.state.receivables || []).map((r) => ({
         id: r.id,
@@ -1255,8 +1398,9 @@ export class AIEngine {
         client: r.client,
         pending: (r.installments || []).filter((i) => i.status !== "paid").map((i) => ({ id: i.id, label: i.label, amount: i.amount })),
       }));
-      const sys = `你是思源个人工作台的智能路由器。今天是 ${today}。
-根据用户一句话判断意图 module，只能是：accounting(个人记账)、grant_expense(科研课题报销)、receivable_paid(确认某笔货款到账)、literature(新增文献阅读)、task(新建待办任务)。
+      const sys = `你是思源个人工作台的智能路由器。${calRef}。
+根据用户输入判断意图 module，只能是：accounting(个人记账)、grant_expense(科研课题报销)、receivable_paid(确认某笔货款到账)、literature(新增文献阅读)、task(新建一条或多条待办任务)。
+已有任务分类：${JSON.stringify(categories)}
 已有科研课题：${JSON.stringify(grants)}
 已有待收回款：${JSON.stringify(recs)}
 只输出纯 JSON：
@@ -1264,11 +1408,20 @@ export class AIEngine {
 - 科研报销：{"module":"grant_expense","grantId":"","categoryId":"","title":"","amount":数字,"date":"YYYY-MM-DD","status":"pending|reviewing|reimbursed","note":""}
 - 货款到账：{"module":"receivable_paid","recId":"","instId":"","summary":"说明"}
 - 文献：{"module":"literature","title":"","authors":"","journal":"","year":"","method":"","takeaway":"","status":"to_read|reading"}
-- 任务：{"module":"task","title":"","priority":"high|medium|low","dueDate":"YYYY-MM-DD或空","scheduledDate":"YYYY-MM-DD或空","categoryId":""}`;
-      const raw = await this.callLLM(sys, text);
+- 任务（支持多条拆解）：{"module":"task","items":[{"title":"精炼动作标题","priority":"high|medium|low","dueDate":"YYYY-MM-DD或空","scheduledDate":"YYYY-MM-DD或空","categoryId":"","notes":""}]}`;
+      const raw = await this.callLLM(sys, text, { timeoutMs: 45000 });
       const parsed = safeParseJson(raw);
       if (parsed && parsed.module) {
-        return { source: "ai", ...parsed };
+        if (parsed.module === "task") {
+          const items = Array.isArray(parsed.items) && parsed.items.length
+            ? parsed.items.filter((x) => x && x.title)
+            : parsed.title
+            ? [parsed]
+            : [];
+          if (items.length) return { source: "ai", module: "task", items, ...items[0] };
+        } else {
+          return { source: "ai", ...parsed };
+        }
       }
     }
 
@@ -1312,9 +1465,10 @@ export class AIEngine {
       if (items.length) return { source: "local", module: "accounting", items };
     }
 
-    // 5) Default: Task
-    const task = localParseTask(text, this.store.state.categories || []);
-    return { source: "local", module: "task", ...task };
+    // 5) Default: Task (supports multi-task batch split!)
+    const taskItems = localParseTaskBatch(text, this.store.state.categories || [], this.store.state.projects || []);
+    const first = taskItems[0] || localParseTask(text, this.store.state.categories || [], this.store.state.projects || []);
+    return { source: "local", module: "task", items: taskItems.length ? taskItems : [first], ...first };
   }
 
   /* 8A. Stage 1 — Deep Structural Outline Analysis for Complex / Long Articles */

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.6.11
+
+- **Multi-Task AI Batch Parsing & Review Tray (`多待办精准拆解 + 核对清单`)**:
+  - Upgraded `parseTasksBatch` & `localParseTaskBatch` + top Omnibox (`header.js`) to split multi-line, numbered (`1. 2. 3.` / `①`), semicolon, or multi-clause Chinese task dumps into clean atomic tasks with exact Chinese weekday calendar reference (`明天/后天/本周X/下周X/月底`) and automatic project/category matching.
+  - Replaced single-line task quick-add with an auto-growing multi-line textarea + **`拆解预览`** and automatic **Inline Batch Review Tray** whenever ≥2 tasks are parsed (edit titles/dates/priority/category/project or remove wrong items before committing).
+- **Direct 1-Click Task Delete, Undo & Batch Cleanup (`随手删 + 撤销 + 批量管理`)**:
+  - Added direct 1-click trash buttons right on every Kanban card, every Agenda list row, and every Overview `今日聚焦` task row.
+  - Added an instant **`撤销删除`** bar after deleting tasks, plus **`批量管理`** multi-select mode (`全选当前` / `批量完成` / `批量删除` / `清理已完成`).
+
 ## 2.6.10
 
 - **Context-Aware Nested Sub-Book / Subfolder Creation (`本子内新建子本` vs `顶层独立笔记本`)**:

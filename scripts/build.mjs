@@ -104,6 +104,7 @@ if (typeof module !== "undefined" && module.exports && typeof require === "funct
       AI_PROVIDER_PRESETS,
       detectApiKeyProviderHint,
       prepareComplexArticleForAI,
+      localParseTaskBatch,
       XHS_REWRITE_ANGLES,
       buildDeepReadSiYuanMarkdown,
       ZoteroBridge,

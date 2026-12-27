@@ -359,6 +359,18 @@ export class OverviewComponent {
               : cat
               ? el("span", { className: "ch-soft-tag", text: cat.name })
               : null,
+            el("button", {
+              className: "ch-bento-task-del",
+              type: "button",
+              title: `删除任务「${task.title}」`,
+              "aria-label": `删除任务 ${task.title}`,
+              html: ICONS.trash,
+              onClick: (e) => {
+                e.stopPropagation();
+                store.deleteTask(task.id);
+                bridge.notify(`已删除任务「${task.title}」`);
+              },
+            }),
           ])
         );
       });

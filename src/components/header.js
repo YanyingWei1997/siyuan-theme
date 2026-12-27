@@ -385,7 +385,10 @@ export class HeaderComponent {
     } else if (res.module === "literature") {
       desc = `《${res.title}》${res.journal ? ` · ${res.journal}` : ""}${res.year ? ` (${res.year})` : ""}${res.method ? ` · ${res.method}` : ""}`;
     } else if (res.module === "task") {
-      desc = `${res.title}${res.dueDate ? ` · 截止 ${res.dueDate}` : ""}${res.priority === "high" ? " · 高优先" : ""}`;
+      const list = Array.isArray(res.items) && res.items.length ? res.items : [res];
+      desc = list.length > 1
+        ? `共识别 ${list.length} 项待办：` + list.map((t, idx) => `${idx + 1}. ${t.title}${t.dueDate ? `(${t.dueDate})` : ""}`).join(" ｜ ")
+        : `${list[0].title}${list[0].dueDate ? ` · 截止 ${list[0].dueDate}` : ""}${list[0].priority === "high" ? " · 高优先" : ""}`;
     }
 
     const commit = async () => {
@@ -409,8 +412,9 @@ export class HeaderComponent {
           await actions.refreshLiteratureDocs();
         }
       } else if (res.module === "task") {
-        store.addTask(res);
-        bridge.notify("已添加待办任务");
+        const list = Array.isArray(res.items) && res.items.length ? res.items : [res];
+        list.forEach((t) => store.addTask(t));
+        bridge.notify(list.length > 1 ? `已批量添加 ${list.length} 项待办任务 ✓` : `已添加待办任务：${list[0].title}`);
       }
       this.aiQuery = "";
       this.aiPreview = null;

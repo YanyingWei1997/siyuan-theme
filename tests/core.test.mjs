@@ -1411,3 +1411,73 @@ test("createFolderDoc creates a nested sub-notebook inside parent notebook recog
   assert.equal(nestedNode.isFolder, true);
   assert.equal(nestedNode.children.length, 1);
 });
+
+test("Multi-task AI/local batch parser splits numbered, multi-line & multi-clause tasks accurately with weekday dates", async () => {
+  const mem = {};
+  const fakeBridge = {
+    loadStorage: async (k) => mem[k] || null,
+    saveStorage: async (k, v) => { mem[k] = structuredClone(v); return true; },
+  };
+  const store = new runtime.WorkbenchStore(fakeBridge);
+  await store.init();
+  const ai = new runtime.AIEngine(fakeBridge, store);
+
+  // 1. Multi-line numbered list (local fallback)
+  const batch1 = runtime.localParseTaskBatch(
+    "1. 明天提交咨政报告初稿 高优先\n2. 周五前整理Python期末作业名单\n3. 下周二报销学术会议差旅发票",
+    store.state.categories,
+    store.state.projects
+  );
+  assert.equal(batch1.length, 3);
+  assert.equal(batch1[0].priority, "high");
+  assert.ok(batch1[0].dueDate);
+  assert.ok(batch1[1].title.includes("Python"));
+  assert.ok(batch1[2].dueDate);
+  assert.notEqual(batch1[0].dueDate, batch1[2].dueDate, "Next Tuesday should differ from tomorrow");
+
+  // 2. Single-line comma-separated multi-task sentence
+  const batch2 = runtime.localParseTaskBatch(
+    "明天核对实证数据，另外周五前发期末通知，顺便报销差旅发票",
+    store.state.categories,
+    store.state.projects
+  );
+  assert.equal(batch2.length, 3);
+
+  // 3. Omnibox multi-task support
+  const omni = await ai.parseOmnibox("1. 明天提交咨政报告\n2. 后天整理Python课堂作业");
+  assert.equal(omni.module, "task");
+  assert.equal(omni.items.length, 2);
+
+  // 4. AI JSON batch parsing with calendar context & project matching
+  const fakeAiBridge = {
+    ...fakeBridge,
+    isSiYuan: true,
+    post: async () => ({
+      code: 0,
+      data: {
+        status: 200,
+        body: JSON.stringify({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                items: [
+                  { title: "提交咨政报告初稿", priority: "high", dueDate: "2026-12-28", scheduledDate: "2026-12-28", categoryId: store.state.categories[0]?.id || "", projectId: store.state.projects[0]?.id || "", notes: "附摘要" },
+                  { title: "整理Python期末作业名单", priority: "medium", dueDate: "2027-01-01", scheduledDate: "2026-12-29", categoryId: "", projectId: "", notes: "" },
+                ],
+              }),
+            },
+          }],
+        }),
+      },
+    }),
+  };
+  store.switchAiProvider("minimax", "https://api.minimaxi.com/v1");
+  store.updateAiConfig({ apiKey: "sk-cp-dummy-key-12345678", model: "MiniMax-M4" });
+  const aiReal = new runtime.AIEngine(fakeAiBridge, store);
+  const parsed = await aiReal.parseTasksBatch("明天提交咨政报告初稿附摘要，周五前整理Python期末作业名单");
+  assert.equal(parsed.source, "ai");
+  assert.equal(parsed.items.length, 2);
+  assert.equal(parsed.items[0].title, "提交咨政报告初稿");
+  assert.equal(parsed.items[0].priority, "high");
+  assert.equal(parsed.items[1].dueDate, "2027-01-01");
+});
