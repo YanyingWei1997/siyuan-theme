@@ -127,7 +127,7 @@ export class CarrotHomeWorkbench {
       },
       openNotebookModal: (nb, opts) => self.ctx.actions.openNotebookWorkspace(nb, opts),
       openNotebookCustomizeModal: (nb) => self.modals.openNotebookCustomizeModal(nb),
-      openNewNotebookModal: () => self.modals.openNewNotebookModal(),
+      openNewNotebookModal: (opts = {}) => self.modals.openNewNotebookModal(opts),
       confirmDeleteNotebook: (nb, docCount = null) => {
         const overviewItem = (self.notebooksOverview || []).find((n) => n.id === nb?.id);
         const cachedDocs = self.notebookWsComp.docsCache.get(nb?.id);

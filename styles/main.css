@@ -7076,6 +7076,84 @@ html[data-theme-mode="dark"] .ch-floating-home-btn {
   flex-shrink: 0;
 }
 
+.ch-sb-add-nb-btn {
+  width: 100%;
+  height: 26px;
+  margin-top: 3px;
+  padding: 0 8px;
+  border: 1px dashed var(--ch-border-strong);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ch-text-muted);
+  font-size: 11.5px;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.ch-sb-add-nb-btn:hover {
+  border-color: var(--ch-accent);
+  color: var(--ch-accent);
+  background: color-mix(in srgb, var(--ch-accent) 6%, transparent);
+}
+
+.ch-nb-scope-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.ch-nb-scope-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1.5px solid var(--ch-border);
+  background: var(--ch-surface-subtle);
+  color: var(--ch-text);
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.12s ease;
+}
+
+.ch-nb-scope-btn strong {
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.ch-nb-scope-btn small {
+  font-size: 11px;
+  color: var(--ch-text-muted);
+  line-height: 1.35;
+}
+
+.ch-nb-scope-btn:hover {
+  border-color: color-mix(in srgb, var(--ch-accent) 45%, var(--ch-border));
+}
+
+.ch-nb-scope-btn.is-active {
+  border-color: var(--ch-accent);
+  background: color-mix(in srgb, var(--ch-accent) 8%, var(--ch-card-base));
+}
+
+.ch-nb-scope-btn.is-active strong {
+  color: var(--ch-accent);
+}
+
+.ch-nb-path-preview {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ch-accent) 6%, var(--ch-surface-subtle));
+  border: 1px solid color-mix(in srgb, var(--ch-accent) 18%, var(--ch-border));
+  color: var(--ch-accent);
+  font-size: 12px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
 .ch-sb-folder-lbl {
   flex: 1;
   min-width: 0;

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.10
+
+- **Context-Aware Nested Sub-Book / Subfolder Creation (`本子内新建子本` vs `顶层独立笔记本`)**:
+  - Clicking **`+ 新建子本` / `+ 新建子目录`** inside a notebook (e.g., `学习笔记`) now defaults to creating a **nested sub-book / folder** directly underneath that notebook (tagged with native SiYuan attribute `custom-ch-folder="1"` so even empty sub-books immediately appear indented under the parent notebook in both the sidebar tree and folder grid).
+  - Upgraded `openNewNotebookModal` with a clear 2-mode hierarchy toggle (`建为子本 / 文件夹` vs `建为顶层独立笔记本`) and live **`创建位置：学习笔记 / 咨政报告`** path preview so top-level and nested creation are never confused.
+  - Added a dedicated **`+ 新建顶层本子`** button at the bottom of the sidebar's notebook list for creating top-level SiYuan notebooks, plus short-TTL `_pendingCreatedDocs` overlay in `SiYuanBridge` so freshly created sub-books/notes show up with zero flicker despite SQLite indexing lag.
+
 ## 2.6.9
 
 - **Instant Refresh After Deleting Docs / Notebooks (`删除后 0ms 立即刷新`)**:

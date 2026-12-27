@@ -172,17 +172,18 @@ export class SidebarComponent {
                 if (!node.isFolder) return;
                 const isCurFolder = activeFolderHpath === node.hpath;
                 const isAnc = activeFolderHpath.startsWith(`${node.hpath}/`);
+                const childCnt = node.doc ? Math.max(0, node.totalDocs - 1) : node.totalDocs;
                 subWrap.appendChild(
                   el("button", {
                     className: `ch-sb-folder-row ${isCurFolder ? "is-current" : ""} ${isAnc ? "is-ancestor" : ""}`,
                     type: "button",
                     style: { paddingLeft: `${8 + depth * 12}px`, "--nb-spine": pal.spine },
-                    title: `${node.hpath}（${node.totalDocs} 篇）`,
+                    title: `${node.hpath}（${childCnt} 篇下级文档）`,
                     onClick: () => actions.openNotebookWorkspace(nb, { hpath: node.hpath }),
                   }, [
                     el("span", { className: "ch-btn-icon-xs ch-sb-folder-ico", html: ICONS.folder }),
                     el("span", { className: "ch-sb-folder-lbl", text: node.name }),
-                    el("span", { className: "ch-sb-nb-cnt", text: String(node.totalDocs) }),
+                    el("span", { className: "ch-sb-nb-cnt", text: String(childCnt) }),
                   ])
                 );
                 const deeper = node.children.filter((c) => c.isFolder);
@@ -196,6 +197,15 @@ export class SidebarComponent {
           }
         }
       });
+      nbSubList.appendChild(
+        el("button", {
+          className: "ch-sb-add-nb-btn",
+          type: "button",
+          title: "新建与上方本子同级的思源顶层笔记本",
+          text: "+ 新建顶层本子",
+          onClick: () => actions.openNewNotebookModal(),
+        })
+      );
       g2.appendChild(nbSubList);
     }
 

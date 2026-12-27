@@ -250,9 +250,10 @@ export class SiYuanBridge {
     this.isSiYuan = Boolean(plugin && typeof fetch === "function" && typeof window !== "undefined" && (window.siyuan || siyuanApi));
     this.mock = this.isSiYuan ? null : getPreviewMockData();
     this._notebookMap = new Map();
-    // Short-TTL tombstones prevent SiYuan's async SQLite index lag (~150-800ms) from resurrecting just-deleted docs/notebooks
+    // Short-TTL tombstones & created-doc overlay prevent SiYuan's async SQLite lag (~150-800ms) from flickering UI
     this._deletedDocs = new Map(); // id -> { box, hpath, expiresAt }
     this._deletedNotebooks = new Map(); // nbId -> expiresAt
+    this._pendingCreatedDocs = new Map(); // id -> { doc, expiresAt }
   }
 
   _pruneTombstones() {
@@ -263,11 +264,21 @@ export class SiYuanBridge {
     for (const [k, exp] of this._deletedNotebooks.entries()) {
       if (!exp || exp <= now) this._deletedNotebooks.delete(k);
     }
+    for (const [k, v] of this._pendingCreatedDocs.entries()) {
+      if (!v || v.expiresAt <= now) this._pendingCreatedDocs.delete(k);
+    }
+  }
+
+  rememberCreatedDoc(doc, ttlMs = 12000) {
+    if (!doc?.id) return;
+    this._deletedDocs.delete(doc.id);
+    this._pendingCreatedDocs.set(doc.id, { doc: { ...doc }, expiresAt: Date.now() + ttlMs });
   }
 
   markDocDeleted(doc, ttlMs = 12000) {
     const id = typeof doc === "string" ? doc : doc?.id;
     if (!id) return;
+    this._pendingCreatedDocs.delete(id);
     this._deletedDocs.set(id, {
       box: typeof doc === "object" ? (doc.box || "") : "",
       hpath: typeof doc === "object" ? (doc.hpath || "") : "",
@@ -516,7 +527,7 @@ export class SiYuanBridge {
     const sql = `SELECT id, box, content, hpath, path, updated, ial FROM blocks WHERE type = 'd' ${whereBox} ${tombSql} ORDER BY updated DESC LIMIT ${Number(limit) || 16}`;
     const res = await this.post("/api/query/sql", { stmt: sql });
     const rows = (Array.isArray(res?.data) ? res.data : []).filter((r) => !this.isDocTombstoned(r));
-    return rows.map((r) => ({
+    const mapped = rows.map((r) => ({
       id: r.id,
       box: r.box,
       content: r.content || r.hpath?.split("/").pop() || "未命名文档",
@@ -526,6 +537,17 @@ export class SiYuanBridge {
       ial: r.ial || "",
       notebookName: this.getNotebookName(r.box),
     }));
+    // Merge freshly created docs not yet flushed into SiYuan SQLite index (zero-flicker!)
+    this._pruneTombstones();
+    const seenIds = new Set(mapped.map((m) => m.id));
+    const lowerQ = q.toLowerCase();
+    for (const { doc } of this._pendingCreatedDocs.values()) {
+      if (seenIds.has(doc.id) || this.isDocTombstoned(doc)) continue;
+      if (boxId && doc.box !== boxId) continue;
+      if (lowerQ && !`${doc.content} ${doc.hpath}`.toLowerCase().includes(lowerQ)) continue;
+      mapped.unshift({ ...doc, notebookName: this.getNotebookName(doc.box) });
+    }
+    return mapped;
   }
 
   async queryNotebookDocs(boxId, keyword = "", limit = 100) {
@@ -543,7 +565,7 @@ export class SiYuanBridge {
     const sql = `SELECT id, box, content, hpath, path, updated, ial FROM blocks WHERE type = 'd' ${whereBox} ${whereQ} ${tombSql} ORDER BY updated DESC LIMIT ${Number(limit) || 100}`;
     const res = await this.post("/api/query/sql", { stmt: sql });
     const rows = (Array.isArray(res?.data) ? res.data : []).filter((r) => !this.isDocTombstoned(r));
-    return rows.map((r) => ({
+    const mapped = rows.map((r) => ({
       id: r.id,
       box: r.box,
       content: r.content || r.hpath?.split("/").pop() || "未命名文档",
@@ -553,6 +575,17 @@ export class SiYuanBridge {
       ial: r.ial || "",
       notebookName: this.getNotebookName(r.box),
     }));
+    // Merge freshly created docs not yet flushed into SiYuan SQLite index (zero-flicker!)
+    this._pruneTombstones();
+    const seenIds = new Set(mapped.map((m) => m.id));
+    const lowerQ = q.toLowerCase();
+    for (const { doc } of this._pendingCreatedDocs.values()) {
+      if (seenIds.has(doc.id) || this.isDocTombstoned(doc)) continue;
+      if (boxId && doc.box !== boxId) continue;
+      if (lowerQ && !`${doc.content} ${doc.hpath}`.toLowerCase().includes(lowerQ)) continue;
+      mapped.unshift({ ...doc, notebookName: this.getNotebookName(doc.box) });
+    }
+    return mapped;
   }
 
   /* Fast aggregated overview for ALL open notebooks: doc count, lastUpdated, and top N recent docs per notebook */
@@ -834,11 +867,68 @@ export class SiYuanBridge {
       markdown: markdown || "",
     });
     if (res?.code === 0 && res?.data) {
+      const stamp = new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+      this.rememberCreatedDoc({
+        id: res.data,
+        box,
+        content: cleanTitle,
+        hpath: safePath,
+        path: "",
+        updated: stamp,
+        ial: "",
+      });
       if (openAfter) await this.openDoc(res.data);
       return res.data;
     }
     this.notify(`新建文档失败：${res?.msg || "未知错误"}`, true);
     return null;
+  }
+
+  /* Create a real nested sub-notebook / folder document inside an existing notebook (or subfolder path) */
+  async createFolderDoc(notebookId, folderName, { subDir = "", subtitle = "", firstDocTitle = "" } = {}) {
+    const cleanName = String(folderName || "").trim();
+    if (!notebookId || !cleanName) return null;
+    const safeName = cleanName.replace(/[\\/]+/g, "-");
+    const prefix = subDir ? `/${String(subDir).replace(/^\/+|\/+$/g, "")}` : "";
+    const folderHpath = `${prefix}/${safeName}`;
+    const introMd = subtitle ? `> ${subtitle.trim()}\n` : "";
+
+    const folderId = await this.createDoc(notebookId, cleanName, introMd, { openAfter: false, subDir });
+    if (!folderId) return null;
+
+    await this.setBlockAttrs(folderId, { "custom-ch-folder": "1" });
+    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+    const folderDoc = {
+      id: folderId,
+      box: notebookId,
+      content: cleanName,
+      hpath: folderHpath,
+      path: "",
+      updated: stamp,
+      ial: '{: custom-ch-folder="1"}',
+      notebookName: this.getNotebookName(notebookId),
+    };
+    this.rememberCreatedDoc(folderDoc);
+
+    let firstDoc = null;
+    if (String(firstDocTitle || "").trim()) {
+      const fTitle = String(firstDocTitle).trim();
+      const firstId = await this.createDoc(notebookId, fTitle, "", { openAfter: false, subDir: folderHpath });
+      if (firstId) {
+        firstDoc = {
+          id: firstId,
+          box: notebookId,
+          content: fTitle,
+          hpath: `${folderHpath}/${fTitle.replace(/[\\/]+/g, "-")}`,
+          path: "",
+          updated: stamp,
+          ial: "",
+          notebookName: this.getNotebookName(notebookId),
+        };
+        this.rememberCreatedDoc(firstDoc);
+      }
+    }
+    return { folderDoc, firstDoc };
   }
 
   async removeDoc(doc) {

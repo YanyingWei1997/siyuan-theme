@@ -689,9 +689,10 @@ class SiYuanBridge {
     this.isSiYuan = Boolean(plugin && typeof fetch === "function" && typeof window !== "undefined" && (window.siyuan || siyuanApi));
     this.mock = this.isSiYuan ? null : getPreviewMockData();
     this._notebookMap = new Map();
-    // Short-TTL tombstones prevent SiYuan's async SQLite index lag (~150-800ms) from resurrecting just-deleted docs/notebooks
+    // Short-TTL tombstones & created-doc overlay prevent SiYuan's async SQLite lag (~150-800ms) from flickering UI
     this._deletedDocs = new Map(); // id -> { box, hpath, expiresAt }
     this._deletedNotebooks = new Map(); // nbId -> expiresAt
+    this._pendingCreatedDocs = new Map(); // id -> { doc, expiresAt }
   }
 
   _pruneTombstones() {
@@ -702,11 +703,21 @@ class SiYuanBridge {
     for (const [k, exp] of this._deletedNotebooks.entries()) {
       if (!exp || exp <= now) this._deletedNotebooks.delete(k);
     }
+    for (const [k, v] of this._pendingCreatedDocs.entries()) {
+      if (!v || v.expiresAt <= now) this._pendingCreatedDocs.delete(k);
+    }
+  }
+
+  rememberCreatedDoc(doc, ttlMs = 12000) {
+    if (!doc?.id) return;
+    this._deletedDocs.delete(doc.id);
+    this._pendingCreatedDocs.set(doc.id, { doc: { ...doc }, expiresAt: Date.now() + ttlMs });
   }
 
   markDocDeleted(doc, ttlMs = 12000) {
     const id = typeof doc === "string" ? doc : doc?.id;
     if (!id) return;
+    this._pendingCreatedDocs.delete(id);
     this._deletedDocs.set(id, {
       box: typeof doc === "object" ? (doc.box || "") : "",
       hpath: typeof doc === "object" ? (doc.hpath || "") : "",
@@ -955,7 +966,7 @@ class SiYuanBridge {
     const sql = `SELECT id, box, content, hpath, path, updated, ial FROM blocks WHERE type = 'd' ${whereBox} ${tombSql} ORDER BY updated DESC LIMIT ${Number(limit) || 16}`;
     const res = await this.post("/api/query/sql", { stmt: sql });
     const rows = (Array.isArray(res?.data) ? res.data : []).filter((r) => !this.isDocTombstoned(r));
-    return rows.map((r) => ({
+    const mapped = rows.map((r) => ({
       id: r.id,
       box: r.box,
       content: r.content || r.hpath?.split("/").pop() || "未命名文档",
@@ -965,6 +976,17 @@ class SiYuanBridge {
       ial: r.ial || "",
       notebookName: this.getNotebookName(r.box),
     }));
+    // Merge freshly created docs not yet flushed into SiYuan SQLite index (zero-flicker!)
+    this._pruneTombstones();
+    const seenIds = new Set(mapped.map((m) => m.id));
+    const lowerQ = q.toLowerCase();
+    for (const { doc } of this._pendingCreatedDocs.values()) {
+      if (seenIds.has(doc.id) || this.isDocTombstoned(doc)) continue;
+      if (boxId && doc.box !== boxId) continue;
+      if (lowerQ && !`${doc.content} ${doc.hpath}`.toLowerCase().includes(lowerQ)) continue;
+      mapped.unshift({ ...doc, notebookName: this.getNotebookName(doc.box) });
+    }
+    return mapped;
   }
 
   async queryNotebookDocs(boxId, keyword = "", limit = 100) {
@@ -982,7 +1004,7 @@ class SiYuanBridge {
     const sql = `SELECT id, box, content, hpath, path, updated, ial FROM blocks WHERE type = 'd' ${whereBox} ${whereQ} ${tombSql} ORDER BY updated DESC LIMIT ${Number(limit) || 100}`;
     const res = await this.post("/api/query/sql", { stmt: sql });
     const rows = (Array.isArray(res?.data) ? res.data : []).filter((r) => !this.isDocTombstoned(r));
-    return rows.map((r) => ({
+    const mapped = rows.map((r) => ({
       id: r.id,
       box: r.box,
       content: r.content || r.hpath?.split("/").pop() || "未命名文档",
@@ -992,6 +1014,17 @@ class SiYuanBridge {
       ial: r.ial || "",
       notebookName: this.getNotebookName(r.box),
     }));
+    // Merge freshly created docs not yet flushed into SiYuan SQLite index (zero-flicker!)
+    this._pruneTombstones();
+    const seenIds = new Set(mapped.map((m) => m.id));
+    const lowerQ = q.toLowerCase();
+    for (const { doc } of this._pendingCreatedDocs.values()) {
+      if (seenIds.has(doc.id) || this.isDocTombstoned(doc)) continue;
+      if (boxId && doc.box !== boxId) continue;
+      if (lowerQ && !`${doc.content} ${doc.hpath}`.toLowerCase().includes(lowerQ)) continue;
+      mapped.unshift({ ...doc, notebookName: this.getNotebookName(doc.box) });
+    }
+    return mapped;
   }
 
   /* Fast aggregated overview for ALL open notebooks: doc count, lastUpdated, and top N recent docs per notebook */
@@ -1273,11 +1306,68 @@ class SiYuanBridge {
       markdown: markdown || "",
     });
     if (res?.code === 0 && res?.data) {
+      const stamp = new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+      this.rememberCreatedDoc({
+        id: res.data,
+        box,
+        content: cleanTitle,
+        hpath: safePath,
+        path: "",
+        updated: stamp,
+        ial: "",
+      });
       if (openAfter) await this.openDoc(res.data);
       return res.data;
     }
     this.notify(`新建文档失败：${res?.msg || "未知错误"}`, true);
     return null;
+  }
+
+  /* Create a real nested sub-notebook / folder document inside an existing notebook (or subfolder path) */
+  async createFolderDoc(notebookId, folderName, { subDir = "", subtitle = "", firstDocTitle = "" } = {}) {
+    const cleanName = String(folderName || "").trim();
+    if (!notebookId || !cleanName) return null;
+    const safeName = cleanName.replace(/[\\/]+/g, "-");
+    const prefix = subDir ? `/${String(subDir).replace(/^\/+|\/+$/g, "")}` : "";
+    const folderHpath = `${prefix}/${safeName}`;
+    const introMd = subtitle ? `> ${subtitle.trim()}\n` : "";
+
+    const folderId = await this.createDoc(notebookId, cleanName, introMd, { openAfter: false, subDir });
+    if (!folderId) return null;
+
+    await this.setBlockAttrs(folderId, { "custom-ch-folder": "1" });
+    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+    const folderDoc = {
+      id: folderId,
+      box: notebookId,
+      content: cleanName,
+      hpath: folderHpath,
+      path: "",
+      updated: stamp,
+      ial: '{: custom-ch-folder="1"}',
+      notebookName: this.getNotebookName(notebookId),
+    };
+    this.rememberCreatedDoc(folderDoc);
+
+    let firstDoc = null;
+    if (String(firstDocTitle || "").trim()) {
+      const fTitle = String(firstDocTitle).trim();
+      const firstId = await this.createDoc(notebookId, fTitle, "", { openAfter: false, subDir: folderHpath });
+      if (firstId) {
+        firstDoc = {
+          id: firstId,
+          box: notebookId,
+          content: fTitle,
+          hpath: `${folderHpath}/${fTitle.replace(/[\\/]+/g, "-")}`,
+          path: "",
+          updated: stamp,
+          ial: "",
+          notebookName: this.getNotebookName(notebookId),
+        };
+        this.rememberCreatedDoc(firstDoc);
+      }
+    }
+    return { folderDoc, firstDoc };
   }
 
   async removeDoc(doc) {
@@ -12052,7 +12142,8 @@ function buildNotebookFolderTree(docs = []) {
     }
     node.totalDocs = count;
     node.latestUpdated = latest;
-    node.isFolder = node.children.length > 0;
+    node.isMarkedFolder = Boolean(node.doc?.ial && /custom-ch-folder="1"/.test(node.doc.ial));
+    node.isFolder = node.children.length > 0 || node.isMarkedFolder;
     node.children.sort((a, b) => {
       if (a.isFolder !== b.isFolder) return a.isFolder ? -1 : 1;
       return String(b.latestUpdated || "").localeCompare(String(a.latestUpdated || ""));
@@ -12393,9 +12484,11 @@ class NotebookWorkspaceComponent {
       el("button", {
         className: "ch-gantt-btn ch-nb-bar-btn",
         type: "button",
-        title: "新建一个思源原生笔记本，并可同步设置配色与副标题",
-        text: "+ 新建本子",
-        onClick: () => actions.openNewNotebookModal(),
+        title: this.currentHpath
+          ? `在「${activeNb.name}${this.currentHpath}」下新建下级子目录（也可切为顶层独立笔记本）`
+          : `在「${activeNb.name}」下新建子本 / 子目录（嵌套在当前本子下，也可切为顶层本子）`,
+        text: this.currentHpath ? "+ 新建子目录" : "+ 新建子本",
+        onClick: () => actions.openNewNotebookModal({ parentNotebook: activeNb, parentHpath: this.currentHpath }),
       })
     );
     crumbRow.appendChild(
@@ -13025,17 +13118,18 @@ class SidebarComponent {
                 if (!node.isFolder) return;
                 const isCurFolder = activeFolderHpath === node.hpath;
                 const isAnc = activeFolderHpath.startsWith(`${node.hpath}/`);
+                const childCnt = node.doc ? Math.max(0, node.totalDocs - 1) : node.totalDocs;
                 subWrap.appendChild(
                   el("button", {
                     className: `ch-sb-folder-row ${isCurFolder ? "is-current" : ""} ${isAnc ? "is-ancestor" : ""}`,
                     type: "button",
                     style: { paddingLeft: `${8 + depth * 12}px`, "--nb-spine": pal.spine },
-                    title: `${node.hpath}（${node.totalDocs} 篇）`,
+                    title: `${node.hpath}（${childCnt} 篇下级文档）`,
                     onClick: () => actions.openNotebookWorkspace(nb, { hpath: node.hpath }),
                   }, [
                     el("span", { className: "ch-btn-icon-xs ch-sb-folder-ico", html: ICONS.folder }),
                     el("span", { className: "ch-sb-folder-lbl", text: node.name }),
-                    el("span", { className: "ch-sb-nb-cnt", text: String(node.totalDocs) }),
+                    el("span", { className: "ch-sb-nb-cnt", text: String(childCnt) }),
                   ])
                 );
                 const deeper = node.children.filter((c) => c.isFolder);
@@ -13049,6 +13143,15 @@ class SidebarComponent {
           }
         }
       });
+      nbSubList.appendChild(
+        el("button", {
+          className: "ch-sb-add-nb-btn",
+          type: "button",
+          title: "新建与上方本子同级的思源顶层笔记本",
+          text: "+ 新建顶层本子",
+          onClick: () => actions.openNewNotebookModal(),
+        })
+      );
       g2.appendChild(nbSubList);
     }
 
@@ -24283,10 +24386,17 @@ class ModalManager {
     });
   }
 
-  /* 8.7 Create New SiYuan Notebook Modal (name + palette + subtitle + optional starter doc) */
-  openNewNotebookModal() {
+  /* 8.7 Create New Sub-Notebook / Folder OR Top-Level SiYuan Notebook
+     - Opened from INSIDE a notebook (opts.parentNotebook): defaults to creating a NESTED sub-book/folder inside it!
+     - Opened from top-level (sidebar / overview / header): defaults to creating a TOP-LEVEL SiYuan notebook! */
+  openNewNotebookModal(opts = {}) {
     const { store, bridge, actions } = this.ctx;
+    const allNbs = this.ctx.notebooks || [];
+    const hasParentCtx = Boolean(opts?.parentNotebook?.id);
     const draft = {
+      scope: hasParentCtx ? "subfolder" : "notebook", // "subfolder" | "notebook"
+      parentNbId: opts?.parentNotebook?.id || allNbs[0]?.id || "",
+      parentHpath: String(opts?.parentHpath || "").replace(/\/+$/, ""),
       name: "",
       subtitle: "",
       palette: NOTEBOOK_PALETTES[0].key,
@@ -24296,22 +24406,43 @@ class ModalManager {
     let nameInput;
     let busy = false;
 
+    const getParentNb = () => allNbs.find((n) => n.id === draft.parentNbId) || opts?.parentNotebook || null;
+
     const create = async () => {
       if (busy) return;
       const cleanName = draft.name.trim();
       if (!cleanName) {
-        bridge.notify("请输入新笔记本名称", true);
-        nameInput?.focus();
-        return;
-      }
-      const existing = await bridge.lsNotebooks();
-      if (existing.some((n) => String(n.name || "").trim().toLowerCase() === cleanName.toLowerCase())) {
-        bridge.notify(`已存在同名本子「${cleanName}」，请换一个名称`, true);
+        bridge.notify(draft.scope === "subfolder" ? "请输入子本 / 子目录名称" : "请输入新笔记本名称", true);
         nameInput?.focus();
         return;
       }
       busy = true;
       try {
+        if (draft.scope === "subfolder") {
+          const parentNb = getParentNb();
+          if (!parentNb?.id) {
+            bridge.notify("请先选择所属的上级本子", true);
+            return;
+          }
+          const created = await bridge.createFolderDoc(parentNb.id, cleanName, {
+            subDir: draft.parentHpath,
+            subtitle: draft.subtitle.trim(),
+            firstDocTitle: draft.firstDocTitle.trim(),
+          });
+          if (!created?.folderDoc) return;
+          this.close();
+          await actions.refreshSiYuanData();
+          actions.openNotebookWorkspace(parentNb, { hpath: created.folderDoc.hpath });
+          bridge.notify(`已在「${parentNb.name}」下新建子本「${cleanName}」✓`);
+          return;
+        }
+
+        const existing = await bridge.lsNotebooks();
+        if (existing.some((n) => String(n.name || "").trim().toLowerCase() === cleanName.toLowerCase())) {
+          bridge.notify(`已存在同名顶层本子「${cleanName}」，请换一个名称`, true);
+          nameInput?.focus();
+          return;
+        }
         const created = await bridge.createNotebook(cleanName, { reuseExisting: false });
         if (!created?.id) return;
         store.updateNotebookMeta(created.id, {
@@ -24328,7 +24459,7 @@ class ModalManager {
         if (store.state.activeWorkspaceTab === "notebooks") {
           actions.openNotebookWorkspace(created, { hpath: "" });
         }
-        bridge.notify(`已新建思源笔记本「${created.name}」✓`);
+        bridge.notify(`已新建顶层思源笔记本「${created.name}」✓`);
       } finally {
         busy = false;
       }
@@ -24336,46 +24467,120 @@ class ModalManager {
 
     const paint = (body) => {
       body.innerHTML = "";
+      const isSub = draft.scope === "subfolder";
+      const parentNb = getParentNb();
+
+      // Clear 2-mode hierarchy toggle so user NEVER accidentally creates a sibling when wanting a child!
+      if (allNbs.length > 0) {
+        body.appendChild(
+          el("div", { className: "ch-field" }, [
+            el("label", { text: "层级位置" }),
+            el("div", { className: "ch-nb-scope-seg" }, [
+              el("button", {
+                className: `ch-nb-scope-btn ${isSub ? "is-active" : ""}`,
+                type: "button",
+                onClick: () => {
+                  draft.scope = "subfolder";
+                  paint(body);
+                },
+              }, [
+                el("strong", { text: "建为子本 / 文件夹" }),
+                el("small", { text: parentNb ? `嵌套在「${parentNb.name}」下级` : "嵌套在已有本子下级" }),
+              ]),
+              el("button", {
+                className: `ch-nb-scope-btn ${!isSub ? "is-active" : ""}`,
+                type: "button",
+                onClick: () => {
+                  draft.scope = "notebook";
+                  paint(body);
+                },
+              }, [
+                el("strong", { text: "建为顶层独立笔记本" }),
+                el("small", { text: "与现有本子同级，显示在侧边栏顶层" }),
+              ]),
+            ]),
+          ])
+        );
+      }
+
+      if (isSub && allNbs.length > 0) {
+        body.appendChild(
+          el("div", { className: "ch-field" }, [
+            el("label", { text: "所属上级本子" }),
+            el("select", {
+              className: "ch-input",
+              onChange: (e) => {
+                draft.parentNbId = e.target.value;
+                if (draft.parentNbId !== opts?.parentNotebook?.id) draft.parentHpath = "";
+                paint(body);
+              },
+            }, allNbs.map((nb) => el("option", { value: nb.id, text: nb.name, selected: nb.id === draft.parentNbId }))),
+          ])
+        );
+      }
+
+      const previewPathEl = el("div", { className: "ch-nb-path-preview" });
+      const updatePreview = () => {
+        const nm = draft.name.trim() || "新名称";
+        if (draft.scope === "subfolder") {
+          const pName = getParentNb()?.name || "当前本子";
+          const sub = draft.parentHpath ? ` / ${draft.parentHpath.replace(/^\/+/, "").split("/").join(" / ")}` : "";
+          previewPathEl.textContent = `创建位置：${pName}${sub} / ${nm}（下级嵌套目录）`;
+        } else {
+          previewPathEl.textContent = `创建位置：侧边栏顶层 / ${nm}（独立笔记本）`;
+        }
+      };
+
       nameInput = el("input", {
         className: "ch-input is-lg",
         type: "text",
-        placeholder: "例如：研究方法、课题申报、读书笔记...",
+        placeholder: isSub ? "例如：咨政报告、读书摘录、实证笔记..." : "例如：研究方法、课题申报、教学资料...",
         value: draft.name,
-        onInput: (e) => { draft.name = e.target.value; },
+        onInput: (e) => {
+          draft.name = e.target.value;
+          updatePreview();
+        },
         onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) create(); },
       });
-      body.appendChild(el("div", { className: "ch-field" }, [el("label", { text: "新本子名称" }), nameInput]));
+      body.appendChild(el("div", { className: "ch-field" }, [el("label", { text: isSub ? "子本 / 子目录名称" : "顶层笔记本名称" }), nameInput]));
+      updatePreview();
+      body.appendChild(previewPathEl);
+
       body.appendChild(
         el("div", { className: "ch-field" }, [
-          el("label", { text: "一句话用途备注（可选，显示在标题下方）" }),
+          el("label", { text: isSub ? "一句话说明（可选，自动写入目录首页）" : "一句话用途备注（可选，显示在标题下方）" }),
           el("input", {
             className: "ch-input",
             type: "text",
-            placeholder: "例如：放本学期备课资料与实操案例...",
+            placeholder: isSub ? "例如：汇总 2026 年咨政建议与专题调研..." : "例如：放本学期备课资料与实操案例...",
             value: draft.subtitle,
             onInput: (e) => { draft.subtitle = e.target.value; },
             onKeydown: (e) => { if (e.key === "Enter" && !e.isComposing) create(); },
           }),
         ])
       );
+
+      if (!isSub) {
+        body.appendChild(
+          el("div", { className: "ch-field" }, [
+            el("label", { text: "选择书脊与封面配色" }),
+            el("div", { className: "ch-nb-palette-grid" }, NOTEBOOK_PALETTES.map((p) =>
+              el("button", {
+                className: `ch-nb-pal-chip ${draft.palette === p.key ? "is-active" : ""}`,
+                type: "button",
+                onClick: () => { draft.palette = p.key; paint(body); },
+              }, [
+                el("span", { className: "ch-nb-pal-swatch", style: { background: p.spine } }),
+                el("span", { text: p.label }),
+              ])
+            )),
+          ])
+        );
+      }
+
       body.appendChild(
         el("div", { className: "ch-field" }, [
-          el("label", { text: "选择书脊与封面配色" }),
-          el("div", { className: "ch-nb-palette-grid" }, NOTEBOOK_PALETTES.map((p) =>
-            el("button", {
-              className: `ch-nb-pal-chip ${draft.palette === p.key ? "is-active" : ""}`,
-              type: "button",
-              onClick: () => { draft.palette = p.key; paint(body); },
-            }, [
-              el("span", { className: "ch-nb-pal-swatch", style: { background: p.spine } }),
-              el("span", { text: p.label }),
-            ])
-          )),
-        ])
-      );
-      body.appendChild(
-        el("div", { className: "ch-field" }, [
-          el("label", { text: "同时新建首篇笔记（可选，留空则建空白本子）" }),
+          el("label", { text: isSub ? "同时在子本内新建首篇笔记（可选）" : "同时新建首篇笔记（可选，留空则建空白本子）" }),
           el("input", {
             className: "ch-input",
             type: "text",
@@ -24386,17 +24591,20 @@ class ModalManager {
           }),
         ])
       );
-      body.appendChild(
-        el("label", { className: "ch-switch-row" }, [
-          el("span", { text: "创建后置顶排到书架最前" }),
-          el("input", { type: "checkbox", checked: draft.pinned, onChange: (e) => { draft.pinned = e.target.checked; } }),
-        ])
-      );
+
+      if (!isSub) {
+        body.appendChild(
+          el("label", { className: "ch-switch-row" }, [
+            el("span", { text: "创建后置顶排到书架最前" }),
+            el("input", { type: "checkbox", checked: draft.pinned, onChange: (e) => { draft.pinned = e.target.checked; } }),
+          ])
+        );
+      }
     };
 
     this.open({
-      title: "新建思源笔记本",
-      width: 480,
+      title: hasParentCtx ? `在「${opts.parentNotebook.name}」下新建子本` : "新建思源本子 / 目录",
+      width: 500,
       bodyBuilder: paint,
       footerBuilder: (foot) => {
         foot.appendChild(el("button", { className: "ch-btn", type: "button", text: "取消", onClick: () => this.close() }));
@@ -24404,7 +24612,7 @@ class ModalManager {
           el("button", {
             className: "ch-btn is-primary",
             type: "button",
-            text: "立即创建本子",
+            text: "立即创建",
             onClick: create,
           })
         );
@@ -27932,7 +28140,7 @@ class CarrotHomeWorkbench {
       },
       openNotebookModal: (nb, opts) => self.ctx.actions.openNotebookWorkspace(nb, opts),
       openNotebookCustomizeModal: (nb) => self.modals.openNotebookCustomizeModal(nb),
-      openNewNotebookModal: () => self.modals.openNewNotebookModal(),
+      openNewNotebookModal: (opts = {}) => self.modals.openNewNotebookModal(opts),
       confirmDeleteNotebook: (nb, docCount = null) => {
         const overviewItem = (self.notebooksOverview || []).find((n) => n.id === nb?.id);
         const cachedDocs = self.notebookWsComp.docsCache.get(nb?.id);

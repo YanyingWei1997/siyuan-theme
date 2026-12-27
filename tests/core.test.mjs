@@ -1379,3 +1379,35 @@ test("SiYuanBridge tombstone filters stale SQLite rows immediately after doc/not
   const nbs = await bridge.lsNotebooks();
   assert.equal(nbs.some((n) => n.id === "nb-del"), false);
 });
+
+test("createFolderDoc creates a nested sub-notebook inside parent notebook recognized as a folder even when empty", async () => {
+  const bridge = new runtime.SiYuanBridge(null, null);
+  const parentNb = await bridge.createNotebook("学习笔记", { reuseExisting: false });
+  const created = await bridge.createFolderDoc(parentNb.id, "咨政报告", { subtitle: "专题咨政建议" });
+  assert.ok(created && created.folderDoc);
+  assert.equal(created.folderDoc.box, parentNb.id);
+  assert.equal(created.folderDoc.hpath, "/咨政报告");
+  assert.ok(created.folderDoc.ial.includes('custom-ch-folder="1"'));
+
+  // Must NOT create a sibling top-level notebook!
+  const allNbs = await bridge.lsNotebooks();
+  assert.equal(allNbs.some((n) => n.name === "咨政报告"), false);
+
+  // Inside parent notebook's folder tree, empty 咨政报告 must IMMEDIATELY render as a nested folder!
+  const docs = await bridge.queryNotebookDocs(parentNb.id, "", 100);
+  const tree = runtime.buildNotebookFolderTree(docs);
+  const subNode = runtime.findTreeNodeByHpath(tree, "/咨政报告");
+  assert.equal(subNode.name, "咨政报告");
+  assert.equal(subNode.isFolder, true);
+  assert.equal(subNode.isMarkedFolder, true);
+
+  // Creating a 3rd-level nested subfolder inside 咨政报告 works too!
+  const nested = await bridge.createFolderDoc(parentNb.id, "2026专题", { subDir: "/咨政报告", firstDocTitle: "首篇草稿" });
+  assert.equal(nested.folderDoc.hpath, "/咨政报告/2026专题");
+  assert.equal(nested.firstDoc.hpath, "/咨政报告/2026专题/首篇草稿");
+  const docsAfter = await bridge.queryNotebookDocs(parentNb.id, "", 100);
+  const treeAfter = runtime.buildNotebookFolderTree(docsAfter);
+  const nestedNode = runtime.findTreeNodeByHpath(treeAfter, "/咨政报告/2026专题");
+  assert.equal(nestedNode.isFolder, true);
+  assert.equal(nestedNode.children.length, 1);
+});

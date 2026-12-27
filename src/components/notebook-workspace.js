@@ -63,7 +63,8 @@ export function buildNotebookFolderTree(docs = []) {
     }
     node.totalDocs = count;
     node.latestUpdated = latest;
-    node.isFolder = node.children.length > 0;
+    node.isMarkedFolder = Boolean(node.doc?.ial && /custom-ch-folder="1"/.test(node.doc.ial));
+    node.isFolder = node.children.length > 0 || node.isMarkedFolder;
     node.children.sort((a, b) => {
       if (a.isFolder !== b.isFolder) return a.isFolder ? -1 : 1;
       return String(b.latestUpdated || "").localeCompare(String(a.latestUpdated || ""));
@@ -406,9 +407,11 @@ export class NotebookWorkspaceComponent {
       el("button", {
         className: "ch-gantt-btn ch-nb-bar-btn",
         type: "button",
-        title: "新建一个思源原生笔记本，并可同步设置配色与副标题",
-        text: "+ 新建本子",
-        onClick: () => actions.openNewNotebookModal(),
+        title: this.currentHpath
+          ? `在「${activeNb.name}${this.currentHpath}」下新建下级子目录（也可切为顶层独立笔记本）`
+          : `在「${activeNb.name}」下新建子本 / 子目录（嵌套在当前本子下，也可切为顶层本子）`,
+        text: this.currentHpath ? "+ 新建子目录" : "+ 新建子本",
+        onClick: () => actions.openNewNotebookModal({ parentNotebook: activeNb, parentHpath: this.currentHpath }),
       })
     );
     crumbRow.appendChild(
