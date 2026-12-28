@@ -6,7 +6,6 @@
 import { el } from "../utils/dom.js";
 import { ICONS } from "../utils/icons.js";
 import { formatSiYuanUpdated } from "../utils/date.js";
-import { canDropDocsOnTarget } from "../siyuan-bridge.js";
 import { resolveNotebookPalette } from "./notebook-shelf.js";
 
 /* Build real hierarchical folder/sub-document tree from SiYuan doc list (via hpath) */
@@ -221,65 +220,8 @@ export class NotebookWorkspaceComponent {
     return [...raw].sort((a, b) => (customMeta[b.id]?.pinned ? 1 : 0) - (customMeta[a.id]?.pinned ? 1 : 0));
   }
 
-  startDocDrag(e, dragDocs, sourceEl) {
-    const valid = (dragDocs || []).filter((d) => d && d.id);
-    if (!valid.length) return;
-    e.stopPropagation();
-    this.ctx.actions.setDragState?.({ docs: valid });
-    sourceEl?.classList.add("is-dragging");
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = "move";
-      try {
-        e.dataTransfer.setData("application/x-carrot-home-docs", JSON.stringify(valid.map((d) => d.id)));
-        e.dataTransfer.setData("text/plain", valid.map((d) => d.content || d.id).join(", "));
-      } catch {
-        // Ignore restricted dataTransfer environments
-      }
-      // Compact floating drag badge so user has an unobstructed view of left-sidebar notebooks
-      if (typeof document !== "undefined" && typeof e.dataTransfer.setDragImage === "function") {
-        const label = valid.length === 1 ? (valid[0].content || "文档") : `移动 ${valid.length} 篇笔记`;
-        const ghost = el("div", { className: "ch-drag-ghost" }, [
-          el("span", { className: "ch-btn-icon-xs", html: valid.length === 1 ? ICONS.doc : ICONS.folder }),
-          el("span", { text: label.length > 26 ? `${label.slice(0, 26)}…` : label }),
-        ]);
-        document.body.appendChild(ghost);
-        e.dataTransfer.setDragImage(ghost, 18, 16);
-        requestAnimationFrame(() => ghost.remove());
-      }
-    }
-  }
-
-  endDocDrag(sourceEl) {
-    sourceEl?.classList.remove("is-dragging");
-    this.ctx.actions.setDragState?.(null);
-  }
-
   attachDropZone(node, target) {
-    if (!node || !target) return node;
-    node.addEventListener("dragover", (e) => {
-      const dragDocs = this.ctx.dragState?.docs;
-      if (!dragDocs?.length) return;
-      const check = canDropDocsOnTarget(dragDocs, target);
-      if (!check.allowed) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-      node.classList.add("is-drop-over");
-    });
-    node.addEventListener("dragleave", (e) => {
-      if (node.contains(e.relatedTarget)) return;
-      node.classList.remove("is-drop-over");
-    });
-    node.addEventListener("drop", async (e) => {
-      const dragDocs = this.ctx.dragState?.docs;
-      node.classList.remove("is-drop-over");
-      if (!dragDocs?.length) return;
-      e.preventDefault();
-      e.stopPropagation();
-      this.ctx.actions.setDragState?.(null);
-      await this.ctx.actions.moveDocsByDrag?.(dragDocs, target);
-    });
-    return node;
+    return this.ctx.actions.registerDropTarget ? this.ctx.actions.registerDropTarget(node, target) : node;
   }
 
   paint(container) {
@@ -814,7 +756,6 @@ export class NotebookWorkspaceComponent {
 
             const folderCard = el("article", {
               className: "ch-nb-folder-card",
-              draggable: folder.doc?.id ? "true" : undefined,
               style: { "--nb-spine": activePal.spine, "--nb-cover": activePal.cover, "--nb-ink": activePal.ink },
               onClick: () => {
                 this.currentHpath = folder.hpath;
@@ -869,8 +810,7 @@ export class NotebookWorkspaceComponent {
             ]);
 
             if (folder.doc?.id) {
-              folderCard.addEventListener("dragstart", (e) => this.startDocDrag(e, [folder.doc], folderCard));
-              folderCard.addEventListener("dragend", () => this.endDocDrag(folderCard));
+              actions.attachDocDragHandle?.(folderCard, () => [folder.doc]);
               this.attachDropZone(folderCard, {
                 toNotebookId: activeNb.id,
                 toParentDocId: folder.doc.id,
@@ -918,7 +858,6 @@ export class NotebookWorkspaceComponent {
 
       const rowEl = el("div", {
         className: `ch-nb-ws-doc-row ${this.selectMode && isChecked ? "is-selected" : ""}`,
-        draggable: "true",
         dataset: { docId: doc.id },
       }, [
         el("span", {
@@ -935,10 +874,18 @@ export class NotebookWorkspaceComponent {
               onChange: toggleSelect,
             })
           : null,
-        el("button", {
+        el("div", {
           className: "ch-nb-ws-doc-hit",
-          type: "button",
+          role: "button",
+          tabindex: "0",
           onClick: () => (this.selectMode ? toggleSelect() : bridge.openDoc(doc.id)),
+          onKeydown: (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              if (this.selectMode) toggleSelect();
+              else bridge.openDoc(doc.id);
+            }
+          },
         }, [
           el("span", { className: "ch-nb-ws-doc-ico", style: { color: activePal.spine }, html: ICONS.doc }),
           el("div", { className: "ch-nb-ws-doc-info" }, [
@@ -984,19 +931,12 @@ export class NotebookWorkspaceComponent {
         ]),
       ]);
 
-      rowEl.addEventListener("dragstart", (e) => {
-        if (e.target.closest?.(".ch-nb-ws-doc-acts")) {
-          e.preventDefault();
-          return;
-        }
+      this.ctx.actions.attachDocDragHandle?.(rowEl, () => {
         const allDocsInNb = this.docsCache.get(activeNb.id) || docList;
-        const dragBatch =
-          this.selectMode && isChecked && this.selectedIds.size > 1
-            ? allDocsInNb.filter((d) => this.selectedIds.has(d.id))
-            : [doc];
-        this.startDocDrag(e, dragBatch, rowEl);
+        return this.selectMode && isChecked && this.selectedIds.size > 1
+          ? allDocsInNb.filter((d) => this.selectedIds.has(d.id))
+          : [doc];
       });
-      rowEl.addEventListener("dragend", () => this.endDocDrag(rowEl));
       return rowEl;
     }));
   }

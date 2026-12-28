@@ -8,7 +8,6 @@ import { el } from "../utils/dom.js";
 import { ICONS } from "../utils/icons.js";
 import { todayISO } from "../utils/date.js";
 import { formatMoneyCompact } from "../utils/format.js";
-import { canDropDocsOnTarget } from "../siyuan-bridge.js";
 import { resolveNotebookPalette } from "./notebook-shelf.js";
 import { buildNotebookFolderTree } from "./notebook-workspace.js";
 
@@ -136,41 +135,11 @@ export class SidebarComponent {
       },
     });
     // Auto-expand sidebar notebooks list when user drags a document over "我的本子"
-    nbNavBtn.addEventListener("dragover", (e) => {
-      if (this.ctx.dragState?.docs?.length && !this.notebooksExpanded) {
-        e.preventDefault();
-        this.notebooksExpanded = true;
-        this.render(container, this._lastArgs);
-      }
-    });
+    nbNavBtn.dataset.chDropExpandNotebooks = "1";
     g2.appendChild(nbNavBtn);
 
-    const bindSidebarDropTarget = (btn, target) => {
-      btn.addEventListener("dragover", (e) => {
-        const dragDocs = this.ctx.dragState?.docs;
-        if (!dragDocs?.length) return;
-        const check = canDropDocsOnTarget(dragDocs, target);
-        if (!check.allowed) return;
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-        btn.classList.add("is-drop-over");
-      });
-      btn.addEventListener("dragleave", (e) => {
-        if (btn.contains(e.relatedTarget)) return;
-        btn.classList.remove("is-drop-over");
-      });
-      btn.addEventListener("drop", async (e) => {
-        const dragDocs = this.ctx.dragState?.docs;
-        btn.classList.remove("is-drop-over");
-        if (!dragDocs?.length) return;
-        e.preventDefault();
-        e.stopPropagation();
-        actions.setDragState?.(null);
-        await actions.moveDocsByDrag?.(dragDocs, target);
-      });
-      return btn;
-    };
+    const bindSidebarDropTarget = (btn, target) =>
+      actions.registerDropTarget ? actions.registerDropTarget(btn, target) : btn;
 
     // Inline Notebook Quick-Jump + Nested Active Folder Tree (when sidebar expanded)
     if (!collapsed && this.notebooksExpanded && visibleNbs.length) {

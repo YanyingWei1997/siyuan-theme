@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.6.15
+
+- **macOS SiYuan Electron Bulletproof Pointer-Event Drag-and-Drop (`全面改用 Pointer 拖拽引擎`)**:
+  - Replaced native HTML5 `draggable` / `dataTransfer` with a dedicated Pointer Events drag controller (`pointerdown` → `pointermove` ≥ 6px → `elementFromPoint` hit-testing → `pointerup` with click suppression), eliminating macOS Electron `<button>` drag interception and SiYuan global HTML5 drag conflicts so pressing and dragging anywhere on a document row (grip, icon, title, or card) glides smoothly with a real-time floating target pill (`📄 标题 → 移入「学习笔记」`), sidebar auto-scroll, and instant 0ms drop!
+
 ## 2.6.14
 
 - **Drag-and-Drop Document & Folder Classification (`拖拽文档/文件夹到本子归类`)**:

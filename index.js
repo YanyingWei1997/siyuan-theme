@@ -12550,7 +12550,6 @@ class NotebookShelfComponent {
 
 
 
-
 /* Build real hierarchical folder/sub-document tree from SiYuan doc list (via hpath) */
 function buildNotebookFolderTree(docs = []) {
   const root = {
@@ -12761,65 +12760,8 @@ class NotebookWorkspaceComponent {
     return [...raw].sort((a, b) => (customMeta[b.id]?.pinned ? 1 : 0) - (customMeta[a.id]?.pinned ? 1 : 0));
   }
 
-  startDocDrag(e, dragDocs, sourceEl) {
-    const valid = (dragDocs || []).filter((d) => d && d.id);
-    if (!valid.length) return;
-    e.stopPropagation();
-    this.ctx.actions.setDragState?.({ docs: valid });
-    sourceEl?.classList.add("is-dragging");
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = "move";
-      try {
-        e.dataTransfer.setData("application/x-carrot-home-docs", JSON.stringify(valid.map((d) => d.id)));
-        e.dataTransfer.setData("text/plain", valid.map((d) => d.content || d.id).join(", "));
-      } catch {
-        // Ignore restricted dataTransfer environments
-      }
-      // Compact floating drag badge so user has an unobstructed view of left-sidebar notebooks
-      if (typeof document !== "undefined" && typeof e.dataTransfer.setDragImage === "function") {
-        const label = valid.length === 1 ? (valid[0].content || "文档") : `移动 ${valid.length} 篇笔记`;
-        const ghost = el("div", { className: "ch-drag-ghost" }, [
-          el("span", { className: "ch-btn-icon-xs", html: valid.length === 1 ? ICONS.doc : ICONS.folder }),
-          el("span", { text: label.length > 26 ? `${label.slice(0, 26)}…` : label }),
-        ]);
-        document.body.appendChild(ghost);
-        e.dataTransfer.setDragImage(ghost, 18, 16);
-        requestAnimationFrame(() => ghost.remove());
-      }
-    }
-  }
-
-  endDocDrag(sourceEl) {
-    sourceEl?.classList.remove("is-dragging");
-    this.ctx.actions.setDragState?.(null);
-  }
-
   attachDropZone(node, target) {
-    if (!node || !target) return node;
-    node.addEventListener("dragover", (e) => {
-      const dragDocs = this.ctx.dragState?.docs;
-      if (!dragDocs?.length) return;
-      const check = canDropDocsOnTarget(dragDocs, target);
-      if (!check.allowed) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-      node.classList.add("is-drop-over");
-    });
-    node.addEventListener("dragleave", (e) => {
-      if (node.contains(e.relatedTarget)) return;
-      node.classList.remove("is-drop-over");
-    });
-    node.addEventListener("drop", async (e) => {
-      const dragDocs = this.ctx.dragState?.docs;
-      node.classList.remove("is-drop-over");
-      if (!dragDocs?.length) return;
-      e.preventDefault();
-      e.stopPropagation();
-      this.ctx.actions.setDragState?.(null);
-      await this.ctx.actions.moveDocsByDrag?.(dragDocs, target);
-    });
-    return node;
+    return this.ctx.actions.registerDropTarget ? this.ctx.actions.registerDropTarget(node, target) : node;
   }
 
   paint(container) {
@@ -13354,7 +13296,6 @@ class NotebookWorkspaceComponent {
 
             const folderCard = el("article", {
               className: "ch-nb-folder-card",
-              draggable: folder.doc?.id ? "true" : undefined,
               style: { "--nb-spine": activePal.spine, "--nb-cover": activePal.cover, "--nb-ink": activePal.ink },
               onClick: () => {
                 this.currentHpath = folder.hpath;
@@ -13409,8 +13350,7 @@ class NotebookWorkspaceComponent {
             ]);
 
             if (folder.doc?.id) {
-              folderCard.addEventListener("dragstart", (e) => this.startDocDrag(e, [folder.doc], folderCard));
-              folderCard.addEventListener("dragend", () => this.endDocDrag(folderCard));
+              actions.attachDocDragHandle?.(folderCard, () => [folder.doc]);
               this.attachDropZone(folderCard, {
                 toNotebookId: activeNb.id,
                 toParentDocId: folder.doc.id,
@@ -13458,7 +13398,6 @@ class NotebookWorkspaceComponent {
 
       const rowEl = el("div", {
         className: `ch-nb-ws-doc-row ${this.selectMode && isChecked ? "is-selected" : ""}`,
-        draggable: "true",
         dataset: { docId: doc.id },
       }, [
         el("span", {
@@ -13475,10 +13414,18 @@ class NotebookWorkspaceComponent {
               onChange: toggleSelect,
             })
           : null,
-        el("button", {
+        el("div", {
           className: "ch-nb-ws-doc-hit",
-          type: "button",
+          role: "button",
+          tabindex: "0",
           onClick: () => (this.selectMode ? toggleSelect() : bridge.openDoc(doc.id)),
+          onKeydown: (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              if (this.selectMode) toggleSelect();
+              else bridge.openDoc(doc.id);
+            }
+          },
         }, [
           el("span", { className: "ch-nb-ws-doc-ico", style: { color: activePal.spine }, html: ICONS.doc }),
           el("div", { className: "ch-nb-ws-doc-info" }, [
@@ -13524,19 +13471,12 @@ class NotebookWorkspaceComponent {
         ]),
       ]);
 
-      rowEl.addEventListener("dragstart", (e) => {
-        if (e.target.closest?.(".ch-nb-ws-doc-acts")) {
-          e.preventDefault();
-          return;
-        }
+      this.ctx.actions.attachDocDragHandle?.(rowEl, () => {
         const allDocsInNb = this.docsCache.get(activeNb.id) || docList;
-        const dragBatch =
-          this.selectMode && isChecked && this.selectedIds.size > 1
-            ? allDocsInNb.filter((d) => this.selectedIds.has(d.id))
-            : [doc];
-        this.startDocDrag(e, dragBatch, rowEl);
+        return this.selectMode && isChecked && this.selectedIds.size > 1
+          ? allDocsInNb.filter((d) => this.selectedIds.has(d.id))
+          : [doc];
       });
-      rowEl.addEventListener("dragend", () => this.endDocDrag(rowEl));
       return rowEl;
     }));
   }
@@ -13548,7 +13488,6 @@ class NotebookWorkspaceComponent {
    - Live badges on every module (overdue receivables, open tasks, missing grant vouchers, reading papers)
    - Direct Notebook Quick-Tree with Morandi spine colors & active subfolder drill-down
    - Bottom compact Pomodoro timer + AI & Settings triggers */
-
 
 
 
@@ -13678,41 +13617,11 @@ class SidebarComponent {
       },
     });
     // Auto-expand sidebar notebooks list when user drags a document over "我的本子"
-    nbNavBtn.addEventListener("dragover", (e) => {
-      if (this.ctx.dragState?.docs?.length && !this.notebooksExpanded) {
-        e.preventDefault();
-        this.notebooksExpanded = true;
-        this.render(container, this._lastArgs);
-      }
-    });
+    nbNavBtn.dataset.chDropExpandNotebooks = "1";
     g2.appendChild(nbNavBtn);
 
-    const bindSidebarDropTarget = (btn, target) => {
-      btn.addEventListener("dragover", (e) => {
-        const dragDocs = this.ctx.dragState?.docs;
-        if (!dragDocs?.length) return;
-        const check = canDropDocsOnTarget(dragDocs, target);
-        if (!check.allowed) return;
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-        btn.classList.add("is-drop-over");
-      });
-      btn.addEventListener("dragleave", (e) => {
-        if (btn.contains(e.relatedTarget)) return;
-        btn.classList.remove("is-drop-over");
-      });
-      btn.addEventListener("drop", async (e) => {
-        const dragDocs = this.ctx.dragState?.docs;
-        btn.classList.remove("is-drop-over");
-        if (!dragDocs?.length) return;
-        e.preventDefault();
-        e.stopPropagation();
-        actions.setDragState?.(null);
-        await actions.moveDocsByDrag?.(dragDocs, target);
-      });
-      return btn;
-    };
+    const bindSidebarDropTarget = (btn, target) =>
+      actions.registerDropTarget ? actions.registerDropTarget(btn, target) : btn;
 
     // Inline Notebook Quick-Jump + Nested Active Folder Tree (when sidebar expanded)
     if (!collapsed && this.notebooksExpanded && visibleNbs.length) {
@@ -29122,6 +29031,21 @@ class CarrotHomeWorkbench {
 
     this.themeObserver = null;
     this.unsubStore = null;
+    this._dropTargets = new WeakMap();
+    this._activePointerDrag = null;
+    this._suppressNextClick = false;
+    this._suppressClickTimer = null;
+
+    this._onCapturePointerDown = () => {
+      this._suppressNextClick = false;
+    };
+    this._onCaptureClick = (e) => {
+      if (this._suppressNextClick) {
+        this._suppressNextClick = false;
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
 
     this.ctx = {
       bridge: this.bridge,
@@ -29303,6 +29227,17 @@ class CarrotHomeWorkbench {
           self.rootEl.querySelectorAll(".is-drop-over").forEach((n) => n.classList.remove("is-drop-over"));
         }
       },
+      registerDropTarget: (node, target) => {
+        if (!node || !target) return node;
+        node.dataset.chDropTarget = "1";
+        self._dropTargets.set(node, target);
+        return node;
+      },
+      attachDocDragHandle: (node, getDocsFn) => {
+        if (!node || typeof getDocsFn !== "function") return node;
+        node.addEventListener("pointerdown", (e) => self.handleDocPointerDown(e, node, getDocsFn));
+        return node;
+      },
       moveDocsByDrag: async (docs, target) => {
         const check = canDropDocsOnTarget(docs, target);
         if (!check.allowed) {
@@ -29428,6 +29363,8 @@ class CarrotHomeWorkbench {
     this.ctx.closeModal = () => this.modals.close();
 
     document.addEventListener("click", this._onDocClick);
+    window.addEventListener("pointerdown", this._onCapturePointerDown, true);
+    window.addEventListener("click", this._onCaptureClick, true);
     window.addEventListener("carrot-home-toast", this._onToastEvent);
     window.addEventListener("keydown", this._onKeydown);
 
@@ -29451,11 +29388,18 @@ class CarrotHomeWorkbench {
   }
 
   destroy() {
+    this.cancelPointerDrag();
     if (this._postMutationSyncTimer) {
       clearTimeout(this._postMutationSyncTimer);
       this._postMutationSyncTimer = null;
     }
+    if (this._suppressClickTimer) {
+      clearTimeout(this._suppressClickTimer);
+      this._suppressClickTimer = null;
+    }
     document.removeEventListener("click", this._onDocClick);
+    window.removeEventListener("pointerdown", this._onCapturePointerDown, true);
+    window.removeEventListener("click", this._onCaptureClick, true);
     window.removeEventListener("carrot-home-toast", this._onToastEvent);
     window.removeEventListener("keydown", this._onKeydown);
     if (this.themeObserver) this.themeObserver.disconnect();
@@ -29464,6 +29408,163 @@ class CarrotHomeWorkbench {
     this.headerComp.destroy();
     this.modals?.destroy();
     this.mountEl.innerHTML = "";
+  }
+
+  /* Pure Pointer-Event Drag-and-Drop controller (100% reliable in macOS SiYuan Electron, bypasses native HTML5 & <button> drag quirks!) */
+  handleDocPointerDown(downEvent, sourceEl, getDocsFn) {
+    if (downEvent.button !== 0) return;
+    if (downEvent.target?.closest?.(".ch-nb-ws-doc-acts, input, select, textarea, a")) return;
+    const docs = (getDocsFn() || []).filter((d) => d && d.id);
+    if (!docs.length) return;
+
+    this.cancelPointerDrag();
+    const startX = downEvent.clientX;
+    const startY = downEvent.clientY;
+    const session = {
+      docs,
+      sourceEl,
+      startX,
+      startY,
+      active: false,
+      ghostEl: null,
+      ghostTargetEl: null,
+      hoveredEl: null,
+      hoveredTarget: null,
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onCancel, true);
+      window.removeEventListener("blur", onCancel);
+      window.removeEventListener("keydown", onKey, true);
+      if (session.ghostEl) {
+        session.ghostEl.remove();
+        session.ghostEl = null;
+      }
+      session.sourceEl?.classList.remove("is-dragging");
+      session.hoveredEl?.classList.remove("is-drop-over");
+      document.body?.classList.remove("ch-body-dragging");
+      this.ctx.actions.setDragState?.(null);
+      if (this._activePointerDrag === session) this._activePointerDrag = null;
+    };
+    session.cleanup = cleanup;
+
+    const activateDrag = (x, y) => {
+      session.active = true;
+      window.getSelection?.()?.removeAllRanges();
+      session.sourceEl?.classList.add("is-dragging");
+      document.body?.classList.add("ch-body-dragging");
+      this.ctx.actions.setDragState?.({ docs: session.docs });
+
+      const mainLabel =
+        session.docs.length === 1
+          ? (session.docs[0].content || "未命名文档")
+          : `移动 ${session.docs.length} 篇笔记`;
+      const trimmed = mainLabel.length > 24 ? `${mainLabel.slice(0, 24)}…` : mainLabel;
+      const targetHint = el("span", { className: "ch-drag-ghost-target" });
+      const ghost = el("div", { className: "ch-drag-ghost is-live" }, [
+        el("span", { className: "ch-btn-icon-xs", html: session.docs.length === 1 ? ICONS.doc : ICONS.folder }),
+        el("span", { className: "ch-drag-ghost-title", text: trimmed }),
+        targetHint,
+      ]);
+      ghost.style.transform = `translate3d(${x + 14}px, ${y + 12}px, 0)`;
+      document.body.appendChild(ghost);
+      session.ghostEl = ghost;
+      session.ghostTargetEl = targetHint;
+    };
+
+    const updateHoverTarget = (x, y) => {
+      const hit = document.elementFromPoint(x, y);
+      // Auto-expand sidebar notebooks if collapsed while dragging over "我的本子"
+      if (hit?.closest?.("[data-ch-drop-expand-notebooks]") && !this.sidebarComp.notebooksExpanded) {
+        this.sidebarComp.notebooksExpanded = true;
+        this.renderSidebar();
+      }
+      // Gentle auto-scroll inside sidebar nav if near top/bottom edge
+      const navScroll = this.sidebarHost?.querySelector?.(".ch-sb-nav");
+      if (navScroll) {
+        const rect = navScroll.getBoundingClientRect();
+        if (x >= rect.left && x <= rect.right) {
+          if (y > rect.top && y < rect.top + 28) navScroll.scrollTop -= 12;
+          else if (y < rect.bottom && y > rect.bottom - 28) navScroll.scrollTop += 12;
+        }
+      }
+
+      const candidateEl = hit?.closest?.("[data-ch-drop-target]") || null;
+      const candidateTarget = candidateEl ? this._dropTargets.get(candidateEl) : null;
+      const valid = Boolean(candidateTarget && canDropDocsOnTarget(session.docs, candidateTarget).allowed);
+      const nextEl = valid ? candidateEl : null;
+      const nextTarget = valid ? candidateTarget : null;
+
+      if (session.hoveredEl !== nextEl) {
+        session.hoveredEl?.classList.remove("is-drop-over");
+        nextEl?.classList.add("is-drop-over");
+        session.hoveredEl = nextEl;
+        session.hoveredTarget = nextTarget;
+      }
+      if (session.ghostEl && session.ghostTargetEl) {
+        session.ghostEl.classList.toggle("is-ready", Boolean(nextTarget));
+        session.ghostTargetEl.textContent = nextTarget ? `→ 移入「${nextTarget.label || "目标本子"}」` : "";
+      }
+    };
+
+    const onMove = (e) => {
+      if (!session.active) {
+        const dist = Math.hypot(e.clientX - session.startX, e.clientY - session.startY);
+        if (dist < 6) return;
+        activateDrag(e.clientX, e.clientY);
+      }
+      e.preventDefault();
+      if (session.ghostEl) {
+        session.ghostEl.style.transform = `translate3d(${e.clientX + 14}px, ${e.clientY + 12}px, 0)`;
+      }
+      updateHoverTarget(e.clientX, e.clientY);
+    };
+
+    const onUp = (e) => {
+      const wasActive = session.active;
+      if (wasActive) {
+        updateHoverTarget(e.clientX, e.clientY);
+      }
+      const dropTarget = session.hoveredTarget;
+      const dragDocs = session.docs;
+      cleanup();
+      if (wasActive) {
+        this._suppressNextClick = true;
+        if (this._suppressClickTimer) clearTimeout(this._suppressClickTimer);
+        this._suppressClickTimer = setTimeout(() => {
+          this._suppressNextClick = false;
+          this._suppressClickTimer = null;
+        }, 120);
+        if (dropTarget) {
+          this.ctx.actions.moveDocsByDrag?.(dragDocs, dropTarget);
+        }
+      }
+    };
+
+    const onCancel = () => cleanup();
+    const onKey = (e) => {
+      if (e.key === "Escape" && session.active) {
+        e.preventDefault();
+        e.stopPropagation();
+        cleanup();
+      }
+    };
+
+    this._activePointerDrag = session;
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onCancel, true);
+    window.addEventListener("blur", onCancel);
+    window.addEventListener("keydown", onKey, true);
+  }
+
+  cancelPointerDrag() {
+    if (this._activePointerDrag?.cleanup) {
+      this._activePointerDrag.cleanup();
+    }
+    this._activePointerDrag = null;
   }
 
   buildShell() {

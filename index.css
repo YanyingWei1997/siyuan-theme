@@ -12879,17 +12879,38 @@ html[data-theme-mode="dark"] .ch-floating-home-btn {
   }
 }
 
-/* ===== Drag-and-Drop Document & Folder Classification (v2.6.14) ===== */
+/* ===== Drag-and-Drop Document & Folder Classification (v2.6.15 Pointer Drag) ===== */
+body.ch-body-dragging,
+body.ch-body-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+.ch-nb-ws-doc-row,
+.ch-nb-ws-doc-row *,
+.ch-nb-folder-card,
+.ch-nb-folder-card * {
+  -webkit-user-drag: none;
+}
+
+.ch-nb-ws-doc-row,
+.ch-nb-folder-card {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 .ch-nb-drag-grip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 22px;
+  width: 16px;
+  height: 24px;
   color: var(--ch-text-muted);
-  opacity: 0.34;
+  opacity: 0.4;
   cursor: grab;
   flex-shrink: 0;
+  touch-action: none;
   transition: opacity 0.14s ease, color 0.14s ease;
 }
 
@@ -12899,21 +12920,20 @@ html[data-theme-mode="dark"] .ch-floating-home-btn {
 }
 
 .ch-nb-ws-doc-row:hover .ch-nb-drag-grip {
-  opacity: 0.85;
+  opacity: 0.9;
   color: var(--ch-accent);
 }
 
 .ch-nb-ws-doc-row.is-dragging,
 .ch-nb-folder-card.is-dragging {
-  opacity: 0.45;
+  opacity: 0.42;
   border-style: dashed;
   border-color: var(--ch-accent);
-  cursor: grabbing;
 }
 
 .ch-workbench.is-dragging-docs .ch-sb-nb-row:not(.is-active) {
-  border-color: color-mix(in srgb, var(--ch-accent) 18%, transparent);
-  background: color-mix(in srgb, var(--ch-accent-soft) 18%, transparent);
+  border-color: color-mix(in srgb, var(--ch-accent) 24%, transparent);
+  background: color-mix(in srgb, var(--ch-accent-soft) 24%, transparent);
 }
 
 .ch-sb-drop-pill {
@@ -12930,11 +12950,11 @@ html[data-theme-mode="dark"] .ch-floating-home-btn {
 
 .ch-sb-nb-row.is-drop-over,
 .ch-sb-folder-row.is-drop-over {
-  background: color-mix(in srgb, var(--ch-accent) 16%, var(--ch-card-base)) !important;
+  background: color-mix(in srgb, var(--ch-accent) 18%, var(--ch-card-base)) !important;
   border-color: var(--ch-accent) !important;
   color: var(--ch-accent) !important;
   font-weight: 700;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ch-accent) 20%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ch-accent) 22%, transparent);
   transform: translateX(2px);
 }
 
@@ -12973,19 +12993,39 @@ html[data-theme-mode="dark"] .ch-floating-home-btn {
 
 .ch-drag-ghost {
   position: fixed;
-  top: -9999px;
-  left: -9999px;
-  z-index: 99999;
+  top: 0;
+  left: 0;
+  z-index: 999999;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
+  gap: 7px;
+  padding: 7px 13px;
   border-radius: 999px;
-  background: #2f2a24;
+  background: #2b2620;
   color: #faf7f2;
+  border: 1px solid rgba(255, 255, 255, 0.14);
   font-size: 12.5px;
   font-weight: 600;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.24);
   pointer-events: none;
   white-space: nowrap;
+  will-change: transform;
+}
+
+.ch-drag-ghost.is-ready {
+  background: var(--ch-accent, #c96442);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.ch-drag-ghost-target:empty {
+  display: none;
+}
+
+.ch-drag-ghost-target {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 700;
 }
