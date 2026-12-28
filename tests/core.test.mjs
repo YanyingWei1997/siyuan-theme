@@ -1606,3 +1606,81 @@ test("Local SiYuan timestamp (no 8h UTC drift) & renamed doc immediately replace
   assert.equal(afterSql[0].content, "资政报告结构骨架图");
   assert.equal(bridge._pendingCreatedDocs.has("doc-zzbg"), false);
 });
+
+test("Drag-and-Drop doc classification validates targets & updates source/target immediately despite SQLite lag", async () => {
+  const doc = { id: "doc-zzbg", box: "nb-life", content: "资政报告结构骨架图", hpath: "/资政报告结构骨架图", path: "/doc-zzbg.sy" };
+  const folder = { id: "doc-folder", box: "nb-study", content: "咨政报告", hpath: "/咨政报告", path: "/doc-folder.sy" };
+
+  // 1. Validation helper guards: valid cross-notebook, valid subfolder, same-location no-op, self/descendant blocked
+  assert.equal(runtime.canDropDocsOnTarget([doc], { toNotebookId: "nb-study", toParentDocId: "", toParentHpath: "" }).allowed, true);
+  assert.equal(runtime.canDropDocsOnTarget([doc], { toNotebookId: "nb-life", toParentDocId: "", toParentHpath: "" }).reason, "same_location");
+  assert.equal(runtime.canDropDocsOnTarget([folder], { toNotebookId: "nb-study", toParentDocId: "doc-folder", toParentHpath: "/咨政报告" }).reason, "self");
+  assert.equal(runtime.canDropDocsOnTarget([folder], { toNotebookId: "nb-study", toParentDocId: "child-1", toParentHpath: "/咨政报告/2026专题" }).reason, "descendant");
+
+  // 2. Live isSiYuan move with simulated SQLite lag: source loses doc & target gains doc immediately!
+  const bridge = new runtime.SiYuanBridge({ loadData: async () => null, saveData: async () => {} }, { showMessage: () => {} });
+  bridge.isSiYuan = true;
+  let sqliteCaughtUp = false;
+  let lastMovePayload = null;
+  bridge.post = async (url, payload) => {
+    if (url === "/api/notebook/lsNotebooks") {
+      return {
+        code: 0,
+        data: {
+          notebooks: [
+            { id: "nb-life", name: "个人记录", closed: false },
+            { id: "nb-study", name: "学习笔记", closed: false },
+          ],
+        },
+      };
+    }
+    if (url === "/api/filetree/moveDocsByID") {
+      lastMovePayload = payload;
+      return { code: 0, data: null };
+    }
+    if (url === "/api/query/sql") {
+      const stmt = String(payload?.stmt || "");
+      if (stmt.includes("GROUP BY box")) {
+        return {
+          code: 0,
+          data: sqliteCaughtUp
+            ? [{ box: "nb-life", cnt: 0, last_upd: "" }, { box: "nb-study", cnt: 1, last_upd: "20261228152300" }]
+            : [{ box: "nb-life", cnt: 1, last_upd: "20261228152300" }, { box: "nb-study", cnt: 0, last_upd: "" }],
+        };
+      }
+      if (stmt.includes("box = 'nb-life'")) {
+        return { code: 0, data: sqliteCaughtUp ? [] : [{ ...doc, updated: "20261228152300", ial: "" }] };
+      }
+      if (stmt.includes("box = 'nb-study'")) {
+        return { code: 0, data: sqliteCaughtUp ? [{ ...doc, box: "nb-study", updated: "20261228152300", ial: "" }] : [] };
+      }
+      // Overview recent docs query
+      return {
+        code: 0,
+        data: [sqliteCaughtUp ? { ...doc, box: "nb-study", updated: "20261228152300" } : { ...doc, updated: "20261228152300" }],
+      };
+    }
+    return { code: 0, data: null };
+  };
+
+  await bridge.lsNotebooks();
+  const moveRes = await bridge.moveDocsToTarget([doc], { toNotebookId: "nb-study", toParentDocId: "", toParentHpath: "" });
+  assert.equal(moveRes.ok, true);
+  assert.deepEqual(lastMovePayload, { fromIDs: ["doc-zzbg"], toID: "nb-study" });
+
+  // During SQLite lag (sqliteCaughtUp === false):
+  const lifeDocsLag = await bridge.queryNotebookDocs("nb-life", "", 50);
+  const studyDocsLag = await bridge.queryNotebookDocs("nb-study", "", 50);
+  const overviewLag = await bridge.queryNotebooksOverview(3);
+  assert.equal(lifeDocsLag.length, 0, "Source notebook immediately hides moved doc during SQLite lag");
+  assert.equal(studyDocsLag.length, 1, "Target notebook immediately shows moved doc during SQLite lag");
+  assert.equal(studyDocsLag[0].id, "doc-zzbg");
+  assert.equal(overviewLag.find((n) => n.id === "nb-life").docCount, 0);
+  assert.equal(overviewLag.find((n) => n.id === "nb-study").docCount, 1);
+
+  // Once SQLite catches up: pending move retires cleanly
+  sqliteCaughtUp = true;
+  const studyDocsFinal = await bridge.queryNotebookDocs("nb-study", "", 50);
+  assert.equal(studyDocsFinal.length, 1);
+  assert.equal(bridge._pendingMovedDocs.has("doc-zzbg"), false);
+});

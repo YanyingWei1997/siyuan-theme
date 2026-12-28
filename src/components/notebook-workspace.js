@@ -6,6 +6,7 @@
 import { el } from "../utils/dom.js";
 import { ICONS } from "../utils/icons.js";
 import { formatSiYuanUpdated } from "../utils/date.js";
+import { canDropDocsOnTarget } from "../siyuan-bridge.js";
 import { resolveNotebookPalette } from "./notebook-shelf.js";
 
 /* Build real hierarchical folder/sub-document tree from SiYuan doc list (via hpath) */
@@ -220,6 +221,67 @@ export class NotebookWorkspaceComponent {
     return [...raw].sort((a, b) => (customMeta[b.id]?.pinned ? 1 : 0) - (customMeta[a.id]?.pinned ? 1 : 0));
   }
 
+  startDocDrag(e, dragDocs, sourceEl) {
+    const valid = (dragDocs || []).filter((d) => d && d.id);
+    if (!valid.length) return;
+    e.stopPropagation();
+    this.ctx.actions.setDragState?.({ docs: valid });
+    sourceEl?.classList.add("is-dragging");
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = "move";
+      try {
+        e.dataTransfer.setData("application/x-carrot-home-docs", JSON.stringify(valid.map((d) => d.id)));
+        e.dataTransfer.setData("text/plain", valid.map((d) => d.content || d.id).join(", "));
+      } catch {
+        // Ignore restricted dataTransfer environments
+      }
+      // Compact floating drag badge so user has an unobstructed view of left-sidebar notebooks
+      if (typeof document !== "undefined" && typeof e.dataTransfer.setDragImage === "function") {
+        const label = valid.length === 1 ? (valid[0].content || "文档") : `移动 ${valid.length} 篇笔记`;
+        const ghost = el("div", { className: "ch-drag-ghost" }, [
+          el("span", { className: "ch-btn-icon-xs", html: valid.length === 1 ? ICONS.doc : ICONS.folder }),
+          el("span", { text: label.length > 26 ? `${label.slice(0, 26)}…` : label }),
+        ]);
+        document.body.appendChild(ghost);
+        e.dataTransfer.setDragImage(ghost, 18, 16);
+        requestAnimationFrame(() => ghost.remove());
+      }
+    }
+  }
+
+  endDocDrag(sourceEl) {
+    sourceEl?.classList.remove("is-dragging");
+    this.ctx.actions.setDragState?.(null);
+  }
+
+  attachDropZone(node, target) {
+    if (!node || !target) return node;
+    node.addEventListener("dragover", (e) => {
+      const dragDocs = this.ctx.dragState?.docs;
+      if (!dragDocs?.length) return;
+      const check = canDropDocsOnTarget(dragDocs, target);
+      if (!check.allowed) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      node.classList.add("is-drop-over");
+    });
+    node.addEventListener("dragleave", (e) => {
+      if (node.contains(e.relatedTarget)) return;
+      node.classList.remove("is-drop-over");
+    });
+    node.addEventListener("drop", async (e) => {
+      const dragDocs = this.ctx.dragState?.docs;
+      node.classList.remove("is-drop-over");
+      if (!dragDocs?.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.ctx.actions.setDragState?.(null);
+      await this.ctx.actions.moveDocsByDrag?.(dragDocs, target);
+    });
+    return node;
+  }
+
   paint(container) {
     const { store, actions, bridge } = this.ctx;
     const allNbs = this.getOrderedNotebooks();
@@ -247,7 +309,7 @@ export class NotebookWorkspaceComponent {
       const strip = el("div", { className: "ch-nb-quick-strip" }, [
         ...visibleNbs.map((nb, i) => {
           const pal = resolveNotebookPalette(nb, customMeta, i);
-          return el("button", {
+          const chip = el("button", {
             className: `ch-focus-chip ${nb.id === activeNb.id ? "is-active" : ""}`,
             type: "button",
             onClick: () => this.selectNotebook(nb.id, { hpath: "" }),
@@ -255,6 +317,7 @@ export class NotebookWorkspaceComponent {
             el("span", { className: "ch-nb-rail-dot", style: { background: pal.spine } }),
             el("span", { text: nb.name }),
           ]);
+          return this.attachDropZone(chip, { toNotebookId: nb.id, toParentDocId: "", toParentHpath: "", label: nb.name });
         }),
         hiddenCount > 0
           ? el("button", {
@@ -323,56 +386,77 @@ export class NotebookWorkspaceComponent {
     const segments = this.currentHpath.split("/").filter(Boolean);
     if (segments.length > 0) {
       const parentPath = segments.length > 1 ? `/${segments.slice(0, -1).join("/")}` : "";
-      crumbRow.appendChild(
-        el("button", {
-          className: "ch-nb-up-btn",
-          type: "button",
-          title: parentPath ? `返回上一级目录：${parentPath}` : `返回「${activeNb.name}」根目录`,
-          onClick: () => {
-            this.currentHpath = parentPath;
-            this.paint(container);
-            if (this.onStateSync) this.onStateSync();
-          },
-        }, [
-          el("span", { className: "ch-btn-icon-xs", html: ICONS.arrowLeft }),
-          el("span", { text: "上一级" }),
-        ])
-      );
-    }
-
-    // Root crumb
-    crumbRow.appendChild(
-      el("button", {
-        className: `ch-nb-crumb-btn ${segments.length === 0 ? "is-current" : ""}`,
+      const parentNode = parentPath ? findTreeNodeByHpath(tree, parentPath) : null;
+      const upBtn = el("button", {
+        className: "ch-nb-up-btn",
         type: "button",
-        text: activeNb.name,
+        title: parentPath ? `返回上一级目录：${parentPath}（也可拖放笔记至此移出）` : `返回「${activeNb.name}」根目录（也可拖放笔记至此移出）`,
         onClick: () => {
-          this.currentHpath = "";
-          this.viewMode = "hierarchy";
+          this.currentHpath = parentPath;
           this.paint(container);
           if (this.onStateSync) this.onStateSync();
         },
-      })
-    );
+      }, [
+        el("span", { className: "ch-btn-icon-xs", html: ICONS.arrowLeft }),
+        el("span", { text: "上一级" }),
+      ]);
+      if (!parentPath || parentNode?.doc?.id) {
+        this.attachDropZone(upBtn, {
+          toNotebookId: activeNb.id,
+          toParentDocId: parentNode?.doc?.id || "",
+          toParentHpath: parentPath,
+          label: parentPath ? `${activeNb.name}${parentPath}` : `${activeNb.name} 根目录`,
+        });
+      }
+      crumbRow.appendChild(upBtn);
+    }
+
+    // Root crumb (also accepts dropped docs to move back to notebook root!)
+    const rootCrumb = el("button", {
+      className: `ch-nb-crumb-btn ${segments.length === 0 ? "is-current" : ""}`,
+      type: "button",
+      text: activeNb.name,
+      onClick: () => {
+        this.currentHpath = "";
+        this.viewMode = "hierarchy";
+        this.paint(container);
+        if (this.onStateSync) this.onStateSync();
+      },
+    });
+    this.attachDropZone(rootCrumb, {
+      toNotebookId: activeNb.id,
+      toParentDocId: "",
+      toParentHpath: "",
+      label: `${activeNb.name} 根目录`,
+    });
+    crumbRow.appendChild(rootCrumb);
 
     let accPath = "";
     segments.forEach((seg, idx) => {
       accPath += `/${seg}`;
       const target = accPath;
+      const crumbNode = findTreeNodeByHpath(tree, target);
       crumbRow.appendChild(el("span", { className: "ch-nb-crumb-sep", text: "/" }));
-      crumbRow.appendChild(
-        el("button", {
-          className: `ch-nb-crumb-btn ${idx === segments.length - 1 ? "is-current" : ""}`,
-          type: "button",
-          text: seg,
-          onClick: () => {
-            this.currentHpath = target;
-            this.viewMode = "hierarchy";
-            this.paint(container);
-            if (this.onStateSync) this.onStateSync();
-          },
-        })
-      );
+      const segBtn = el("button", {
+        className: `ch-nb-crumb-btn ${idx === segments.length - 1 ? "is-current" : ""}`,
+        type: "button",
+        text: seg,
+        onClick: () => {
+          this.currentHpath = target;
+          this.viewMode = "hierarchy";
+          this.paint(container);
+          if (this.onStateSync) this.onStateSync();
+        },
+      });
+      if (crumbNode?.doc?.id) {
+        this.attachDropZone(segBtn, {
+          toNotebookId: activeNb.id,
+          toParentDocId: crumbNode.doc.id,
+          toParentHpath: target,
+          label: `${activeNb.name} / ${seg}`,
+        });
+      }
+      crumbRow.appendChild(segBtn);
     });
 
     // If current folder is itself a real SiYuan parent document, let user open or delete it directly!
@@ -719,7 +803,7 @@ export class NotebookWorkspaceComponent {
           main.appendChild(
             el("div", { className: "ch-nb-sec-head" }, [
               el("span", { text: `子文件夹 / 合集目录 (${subFolders.length})` }),
-              el("small", { text: "点击卡片进入下级目录" }),
+              el("small", { text: "点击进入目录 · 支持把下方笔记直接拖入文件夹" }),
             ])
           );
           const fGrid = el("div", { className: "ch-nb-folder-grid" });
@@ -728,62 +812,73 @@ export class NotebookWorkspaceComponent {
             const childDocCnt = folder.doc ? folder.totalDocs - 1 : folder.totalDocs;
             const previewChild = folder.children[0]?.name || "";
 
-            fGrid.appendChild(
-              el("article", {
-                className: "ch-nb-folder-card",
-                style: { "--nb-spine": activePal.spine, "--nb-cover": activePal.cover, "--nb-ink": activePal.ink },
-                onClick: () => {
-                  this.currentHpath = folder.hpath;
-                  this.paint(container);
-                  if (this.onStateSync) this.onStateSync();
-                },
-              }, [
-                el("div", { className: "ch-nb-folder-top" }, [
-                  el("span", { className: "ch-nb-folder-icon", html: ICONS.folder }),
-                  el("div", { className: "ch-nb-folder-meta" }, [
-                    el("h4", { className: "ch-nb-folder-name", text: folder.name }),
-                    el("div", {
-                      className: "ch-nb-folder-sub",
-                      text: [
-                        subFolderCnt ? `${subFolderCnt} 个子目录` : "",
-                        `${childDocCnt} 篇下级文档`,
-                        folder.latestUpdated ? `更新 ${formatSiYuanUpdated(folder.latestUpdated)}` : "",
-                      ].filter(Boolean).join(" · "),
-                    }),
-                  ]),
+            const folderCard = el("article", {
+              className: "ch-nb-folder-card",
+              draggable: folder.doc?.id ? "true" : undefined,
+              style: { "--nb-spine": activePal.spine, "--nb-cover": activePal.cover, "--nb-ink": activePal.ink },
+              onClick: () => {
+                this.currentHpath = folder.hpath;
+                this.paint(container);
+                if (this.onStateSync) this.onStateSync();
+              },
+            }, [
+              el("div", { className: "ch-nb-folder-top" }, [
+                el("span", { className: "ch-nb-folder-icon", html: ICONS.folder }),
+                el("div", { className: "ch-nb-folder-meta" }, [
+                  el("h4", { className: "ch-nb-folder-name", text: folder.name }),
+                  el("div", {
+                    className: "ch-nb-folder-sub",
+                    text: [
+                      subFolderCnt ? `${subFolderCnt} 个子目录` : "",
+                      `${childDocCnt} 篇下级文档`,
+                      folder.latestUpdated ? `更新 ${formatSiYuanUpdated(folder.latestUpdated)}` : "",
+                    ].filter(Boolean).join(" · "),
+                  }),
                 ]),
-                previewChild
-                  ? el("div", { className: "ch-nb-folder-preview", text: `包含：${previewChild}${folder.children.length > 1 ? ` 等 ${folder.children.length} 项` : ""}` })
+              ]),
+              previewChild
+                ? el("div", { className: "ch-nb-folder-preview", text: `包含：${previewChild}${folder.children.length > 1 ? ` 等 ${folder.children.length} 项` : ""}` })
+                : null,
+              el("div", { className: "ch-nb-folder-foot" }, [
+                el("span", { className: "ch-nb-folder-enter", text: "进入目录 →" }),
+                folder.doc
+                  ? el("div", { className: "ch-nb-ws-doc-acts" }, [
+                      el("button", {
+                        className: "ch-mini-text-btn",
+                        type: "button",
+                        title: "直接打开此父文档本身的正文",
+                        text: "打开正文",
+                        onClick: (e) => {
+                          e.stopPropagation();
+                          bridge.openDoc(folder.doc.id);
+                        },
+                      }),
+                      el("button", {
+                        className: "ch-mini-text-btn is-danger-hover",
+                        type: "button",
+                        title: `删除「${folder.name}」及其下级文档`,
+                        text: "删除",
+                        onClick: (e) => {
+                          e.stopPropagation();
+                          actions.confirmDeleteDoc(folder.doc, { notebookName: activeNb.name, childCount: childDocCnt });
+                        },
+                      }),
+                    ])
                   : null,
-                el("div", { className: "ch-nb-folder-foot" }, [
-                  el("span", { className: "ch-nb-folder-enter", text: "进入目录 →" }),
-                  folder.doc
-                    ? el("div", { className: "ch-nb-ws-doc-acts" }, [
-                        el("button", {
-                          className: "ch-mini-text-btn",
-                          type: "button",
-                          title: "直接打开此父文档本身的正文",
-                          text: "打开正文",
-                          onClick: (e) => {
-                            e.stopPropagation();
-                            bridge.openDoc(folder.doc.id);
-                          },
-                        }),
-                        el("button", {
-                          className: "ch-mini-text-btn is-danger-hover",
-                          type: "button",
-                          title: `删除「${folder.name}」及其下级文档`,
-                          text: "删除",
-                          onClick: (e) => {
-                            e.stopPropagation();
-                            actions.confirmDeleteDoc(folder.doc, { notebookName: activeNb.name, childCount: childDocCnt });
-                          },
-                        }),
-                      ])
-                    : null,
-                ]),
-              ])
-            );
+              ]),
+            ]);
+
+            if (folder.doc?.id) {
+              folderCard.addEventListener("dragstart", (e) => this.startDocDrag(e, [folder.doc], folderCard));
+              folderCard.addEventListener("dragend", () => this.endDocDrag(folderCard));
+              this.attachDropZone(folderCard, {
+                toNotebookId: activeNb.id,
+                toParentDocId: folder.doc.id,
+                toParentHpath: folder.hpath,
+                label: `${activeNb.name} / ${folder.name}`,
+              });
+            }
+            fGrid.appendChild(folderCard);
           });
           main.appendChild(fGrid);
         }
@@ -793,7 +888,7 @@ export class NotebookWorkspaceComponent {
           main.appendChild(
             el("div", { className: "ch-nb-sec-head" }, [
               el("span", { text: `当前目录文档 (${leafDocs.length})` }),
-              el("small", { text: "点击文档标题直接进入思源阅读编辑" }),
+              el("small", { text: "点击标题打开 · 按住拖动到左侧本子或子文件夹即可归类" }),
             ])
           );
           main.appendChild(this.buildDocRowsList(leafDocs, activeNb, activePal, container));
@@ -821,7 +916,17 @@ export class NotebookWorkspaceComponent {
         this.paint(container);
       };
 
-      return el("div", { className: `ch-nb-ws-doc-row ${this.selectMode && isChecked ? "is-selected" : ""}` }, [
+      const rowEl = el("div", {
+        className: `ch-nb-ws-doc-row ${this.selectMode && isChecked ? "is-selected" : ""}`,
+        draggable: "true",
+        dataset: { docId: doc.id },
+      }, [
+        el("span", {
+          className: "ch-nb-drag-grip",
+          title: "按住拖动到左侧笔记本或子文件夹归类",
+          "aria-hidden": "true",
+          html: ICONS.grip,
+        }),
         this.selectMode
           ? el("input", {
               className: "ch-nb-doc-check",
@@ -878,6 +983,21 @@ export class NotebookWorkspaceComponent {
           ]),
         ]),
       ]);
+
+      rowEl.addEventListener("dragstart", (e) => {
+        if (e.target.closest?.(".ch-nb-ws-doc-acts")) {
+          e.preventDefault();
+          return;
+        }
+        const allDocsInNb = this.docsCache.get(activeNb.id) || docList;
+        const dragBatch =
+          this.selectMode && isChecked && this.selectedIds.size > 1
+            ? allDocsInNb.filter((d) => this.selectedIds.has(d.id))
+            : [doc];
+        this.startDocDrag(e, dragBatch, rowEl);
+      });
+      rowEl.addEventListener("dragend", () => this.endDocDrag(rowEl));
+      return rowEl;
     }));
   }
 }

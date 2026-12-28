@@ -2,6 +2,7 @@
    Fixed Left Grouped Sidebar + Fixed Top AI Command Bar + Zero-Scroll Overview Bento / Full-Width Module Stages */
 
 import { el } from "./utils/dom.js";
+import { canDropDocsOnTarget } from "./siyuan-bridge.js";
 import { WorkbenchStore } from "./store.js";
 import { AIEngine } from "./ai-engine.js";
 import { ZoteroBridge } from "./zotero-bridge.js";
@@ -53,6 +54,7 @@ export class CarrotHomeWorkbench {
       wechat: this.wechat,
       notebooks: this.notebooks,
       notebooksOverview: this.notebooksOverview,
+      dragState: null,
       actions: {},
     };
 
@@ -215,6 +217,41 @@ export class CarrotHomeWorkbench {
         }
       },
       startFocusForTask: (taskId) => self.focusComp.startFocusForTask(taskId),
+      setDragState: (dragPayload) => {
+        self.ctx.dragState = dragPayload || null;
+        if (self.rootEl) {
+          self.rootEl.classList.toggle("is-dragging-docs", Boolean(dragPayload?.docs?.length));
+        }
+        if (!dragPayload && self.rootEl) {
+          self.rootEl.querySelectorAll(".is-drop-over").forEach((n) => n.classList.remove("is-drop-over"));
+        }
+      },
+      moveDocsByDrag: async (docs, target) => {
+        const check = canDropDocsOnTarget(docs, target);
+        if (!check.allowed) {
+          if (check.reason === "self" || check.reason === "descendant") {
+            self.bridge.notify("不能将文件夹拖入自身或其下级目录中", true);
+          }
+          return false;
+        }
+        const movable = check.movableDocs;
+        const targetLabel = target.label || self.bridge.getNotebookName(target.toNotebookId) || "目标本子";
+        const res = await self.bridge.moveDocsToTarget(movable, {
+          toNotebookId: target.toNotebookId || "",
+          toParentDocId: target.toParentDocId || "",
+          toParentHpath: target.toParentHpath || "",
+        });
+        if (!res.ok) {
+          self.bridge.notify(res.message || "移动笔记失败", true);
+          return false;
+        }
+        self.applyOptimisticDocMove(movable, target);
+        const titleHint = movable.length === 1 ? `「${movable[0].content || "文档"}」` : `${movable.length} 篇笔记`;
+        self.bridge.notify(`已将 ${titleHint} 拖入「${targetLabel}」✓`);
+        await self.refreshSiYuanData();
+        self.schedulePostMutationSync(950);
+        return true;
+      },
       refreshSiYuanData: () => self.refreshSiYuanData(),
       schedulePostMutationSync: (delayMs = 950) => self.schedulePostMutationSync(delayMs),
       refreshLiteratureDocs: () => self.refreshLiteratureDocs(),
@@ -520,6 +557,80 @@ export class CarrotHomeWorkbench {
     this.renderHeader();
     if ((this.store.state.activeWorkspaceTab || "overview") !== "notebooks") {
       this.renderActiveWorkspace();
+    }
+  }
+
+  applyOptimisticDocMove(docs = [], target = {}) {
+    if (!docs.length) return;
+    const targetBox = target.toNotebookId || docs[0]?.box || "";
+    const targetHpath = String(target.toParentHpath || "").replace(/\/+$/, "");
+
+    for (const doc of docs) {
+      const srcBox = doc.box || "";
+      const oldHpath = String(doc.hpath || "").replace(/\/+$/, "");
+      const leaf = (oldHpath.split("/").filter(Boolean).pop() || doc.content || doc.id).replace(/[\\/]+/g, "-");
+      const nextHpath = `${targetHpath}/${leaf}`;
+      const movedSubtree = [];
+
+      // Remove moved doc (+ descendants if folder) from source notebook cache
+      const srcList = this.notebookWsComp.docsCache.get(srcBox);
+      if (Array.isArray(srcList)) {
+        const remaining = [];
+        for (const d of srcList) {
+          if (d.id === doc.id) {
+            movedSubtree.push({ ...d, box: targetBox, hpath: nextHpath });
+          } else if (oldHpath && String(d.hpath || "").startsWith(`${oldHpath}/`)) {
+            const suffix = String(d.hpath).slice(oldHpath.length);
+            movedSubtree.push({ ...d, box: targetBox, hpath: `${nextHpath}${suffix}` });
+          } else {
+            remaining.push(d);
+          }
+        }
+        this.notebookWsComp.docsCache.set(srcBox, remaining);
+      } else {
+        movedSubtree.push({ ...doc, box: targetBox, hpath: nextHpath });
+      }
+
+      // Insert into destination notebook cache if cached
+      if (this.notebookWsComp.docsCache.has(targetBox)) {
+        const destList = this.notebookWsComp.docsCache.get(targetBox) || [];
+        const existingIds = new Set(destList.map((d) => d.id));
+        const toAdd = movedSubtree.filter((d) => !existingIds.has(d.id));
+        this.notebookWsComp.docsCache.set(targetBox, [...toAdd, ...destList]);
+      }
+
+      // Update sidebar notebook counts immediately for cross-notebook moves
+      if (srcBox && targetBox && srcBox !== targetBox) {
+        const delta = Math.max(1, movedSubtree.length);
+        this.notebooksOverview = (this.notebooksOverview || []).map((nb) => {
+          if (nb.id === srcBox) {
+            return {
+              ...nb,
+              docCount: Math.max(0, Number(nb.docCount || 0) - delta),
+              recentDocs: (nb.recentDocs || []).filter((d) => d.id !== doc.id),
+            };
+          }
+          if (nb.id === targetBox) {
+            const nextRecent = [{ id: doc.id, box: targetBox, content: doc.content, hpath: nextHpath, updated: doc.updated || "" }, ...(nb.recentDocs || []).filter((d) => d.id !== doc.id)].slice(0, 3);
+            return {
+              ...nb,
+              docCount: Number(nb.docCount || 0) + delta,
+              recentDocs: nextRecent,
+            };
+          }
+          return nb;
+        });
+      }
+
+      this.notebookWsComp.selectedIds.delete(doc.id);
+    }
+
+    this.notebooks = this.notebooksOverview;
+    this.ctx.notebooks = this.notebooks;
+    this.ctx.notebooksOverview = this.notebooksOverview;
+    this.renderSidebar();
+    if (this.notebookWsComp.hostContainer?.isConnected) {
+      this.notebookWsComp.paint(this.notebookWsComp.hostContainer);
     }
   }
 

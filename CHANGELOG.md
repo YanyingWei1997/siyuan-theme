@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.14
+
+- **Drag-and-Drop Document & Folder Classification (`拖拽文档/文件夹到本子归类`)**:
+  - Every document row (with subtle 6-dot grip handle) and subfolder card in **我的本子** can now be dragged directly onto **any notebook in the left sidebar**, **nested sub-books in the sidebar tree**, **subfolder cards**, **breadcrumb / `上一级` buttons**, or **collapsed notebook quick-strip pills** to reorganize notes instantly.
+  - Supports **multi-select batch drag** (check multiple notes in `多选整理` and drag any checked row to move the whole selection together with a compact floating count badge), self/descendant cycle protection (`canDropDocsOnTarget`), and **0ms optimistic UI + `_pendingMovedDocs` SQLite-lag protection** so moved notes disappear from the source notebook and increment the target notebook's count immediately without bouncing back.
+  - Fixed `.ch-mini-text-btn` flex alignment so the **`↻ 刷新`** toolbar button stays cleanly on a single line.
+
 ## 2.6.13
 
 - **Instant Daily Note, New-Doc Rename & Local Timestamp Sync (`新建日记/改标题自动刷新 + 修复 8 小时时差`)**:

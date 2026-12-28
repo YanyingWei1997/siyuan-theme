@@ -3425,6 +3425,11 @@ html[data-theme-mode="dark"] .ch-floating-home-btn {
 }
 
 .ch-mini-text-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-shrink: 0;
   height: 25px;
   padding: 0 9px;
   border-radius: 7px;
@@ -12872,4 +12877,115 @@ html[data-theme-mode="dark"] .ch-floating-home-btn {
   .ch-new-note-label {
     display: none;
   }
+}
+
+/* ===== Drag-and-Drop Document & Folder Classification (v2.6.14) ===== */
+.ch-nb-drag-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 22px;
+  color: var(--ch-text-muted);
+  opacity: 0.34;
+  cursor: grab;
+  flex-shrink: 0;
+  transition: opacity 0.14s ease, color 0.14s ease;
+}
+
+.ch-nb-drag-grip svg {
+  width: 12px;
+  height: 12px;
+}
+
+.ch-nb-ws-doc-row:hover .ch-nb-drag-grip {
+  opacity: 0.85;
+  color: var(--ch-accent);
+}
+
+.ch-nb-ws-doc-row.is-dragging,
+.ch-nb-folder-card.is-dragging {
+  opacity: 0.45;
+  border-style: dashed;
+  border-color: var(--ch-accent);
+  cursor: grabbing;
+}
+
+.ch-workbench.is-dragging-docs .ch-sb-nb-row:not(.is-active) {
+  border-color: color-mix(in srgb, var(--ch-accent) 18%, transparent);
+  background: color-mix(in srgb, var(--ch-accent-soft) 18%, transparent);
+}
+
+.ch-sb-drop-pill {
+  display: none;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--ch-accent);
+  color: #ffffff;
+  flex-shrink: 0;
+  letter-spacing: 0.02em;
+}
+
+.ch-sb-nb-row.is-drop-over,
+.ch-sb-folder-row.is-drop-over {
+  background: color-mix(in srgb, var(--ch-accent) 16%, var(--ch-card-base)) !important;
+  border-color: var(--ch-accent) !important;
+  color: var(--ch-accent) !important;
+  font-weight: 700;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ch-accent) 20%, transparent);
+  transform: translateX(2px);
+}
+
+.ch-sb-nb-row.is-drop-over .ch-sb-drop-pill,
+.ch-sb-folder-row.is-drop-over .ch-sb-drop-pill {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ch-sb-nb-row.is-drop-over .ch-sb-nb-cnt,
+.ch-sb-folder-row.is-drop-over .ch-sb-nb-cnt {
+  display: none;
+}
+
+.ch-workbench[data-mode="dark"] .ch-sb-nb-row.is-drop-over,
+.ch-workbench[data-mode="dark"] .ch-sb-folder-row.is-drop-over {
+  background: color-mix(in srgb, var(--ch-accent) 28%, transparent) !important;
+  color: #ffffff !important;
+}
+
+.ch-nb-folder-card.is-drop-over {
+  border-color: var(--ch-accent) !important;
+  background: color-mix(in srgb, var(--ch-accent-soft) 45%, var(--ch-card-base));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ch-accent) 24%, transparent), 0 8px 20px rgba(24, 34, 28, 0.09);
+  transform: translateY(-2px);
+}
+
+.ch-nb-crumb-btn.is-drop-over,
+.ch-nb-up-btn.is-drop-over,
+.ch-nb-quick-strip .ch-focus-chip.is-drop-over {
+  border-color: var(--ch-accent) !important;
+  background: color-mix(in srgb, var(--ch-accent) 16%, var(--ch-card-base)) !important;
+  color: var(--ch-accent) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ch-accent) 22%, transparent);
+}
+
+.ch-drag-ghost {
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
+  z-index: 99999;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #2f2a24;
+  color: #faf7f2;
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+  white-space: nowrap;
 }

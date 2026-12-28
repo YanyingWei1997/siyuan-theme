@@ -140,6 +140,7 @@ if (typeof module !== "undefined" && module.exports && typeof require === "funct
       buildProposalSectionMarkdown,
       buildNotebookFolderTree,
       findTreeNodeByHpath,
+      canDropDocsOnTarget,
       localParseAccountingBatch,
       localParseLiterature,
       localParseGrantExpense,

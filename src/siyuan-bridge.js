@@ -9,6 +9,57 @@ function escapeSql(str) {
   return String(str || "").replace(/'/g, "''");
 }
 
+function getParentHpath(hpath = "") {
+  const parts = String(hpath || "").split("/").filter(Boolean);
+  if (parts.length <= 1) return "";
+  parts.pop();
+  return `/${parts.join("/")}`;
+}
+
+function getLeafHpathName(doc) {
+  const parts = String(doc?.hpath || "").split("/").filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : String(doc?.content || doc?.id || "未命名文档").replace(/[\\/]+/g, "-");
+}
+
+/* Pure validation helper for Drag-and-Drop doc/folder classification */
+export function canDropDocsOnTarget(docs = [], target = null) {
+  const list = (Array.isArray(docs) ? docs : []).filter((d) => d && d.id);
+  if (!list.length || !target) return { allowed: false, reason: "empty", movableDocs: [] };
+
+  const targetBox = String(target.toNotebookId || "");
+  const targetParentId = String(target.toParentDocId || "");
+  const targetHpath = String(target.toParentHpath || "").replace(/\/+$/, "");
+  if (!targetBox && !targetParentId) return { allowed: false, reason: "no_target", movableDocs: [] };
+
+  // Never allow dropping a folder into itself or into one of its own descendants
+  for (const d of list) {
+    if (targetParentId && d.id === targetParentId) {
+      return { allowed: false, reason: "self", movableDocs: [] };
+    }
+    const docHpath = String(d.hpath || "").replace(/\/+$/, "");
+    if (
+      docHpath &&
+      targetHpath &&
+      (!targetBox || !d.box || d.box === targetBox) &&
+      (targetHpath === docHpath || targetHpath.startsWith(`${docHpath}/`))
+    ) {
+      return { allowed: false, reason: "descendant", movableDocs: [] };
+    }
+  }
+
+  // Filter out docs already sitting at the exact target (box + parentHpath)
+  const movableDocs = list.filter((d) => {
+    const sameBox = targetBox ? d.box === targetBox : true;
+    const curParent = getParentHpath(d.hpath || "");
+    return !(sameBox && curParent === targetHpath);
+  });
+
+  if (!movableDocs.length) {
+    return { allowed: false, reason: "same_location", movableDocs: [] };
+  }
+  return { allowed: true, reason: "ok", movableDocs };
+}
+
 function getPreviewMockData() {
   const now = new Date();
   const fmt = (daysAgo) => {
@@ -250,10 +301,11 @@ export class SiYuanBridge {
     this.isSiYuan = Boolean(plugin && typeof fetch === "function" && typeof window !== "undefined" && (window.siyuan || siyuanApi));
     this.mock = this.isSiYuan ? null : getPreviewMockData();
     this._notebookMap = new Map();
-    // Short-TTL tombstones & created-doc overlay prevent SiYuan's async SQLite lag (~150-800ms) from flickering UI
+    // Short-TTL tombstones & created/moved-doc overlays prevent SiYuan's async SQLite lag (~150-900ms) from flickering UI
     this._deletedDocs = new Map(); // id -> { box, hpath, expiresAt }
     this._deletedNotebooks = new Map(); // nbId -> expiresAt
     this._pendingCreatedDocs = new Map(); // id -> { doc, expiresAt }
+    this._pendingMovedDocs = new Map(); // id -> { fromBox, fromHpath, toBox, toHpath, doc, expiresAt }
   }
 
   _pruneTombstones() {
@@ -267,6 +319,70 @@ export class SiYuanBridge {
     for (const [k, v] of this._pendingCreatedDocs.entries()) {
       if (!v || v.expiresAt <= now) this._pendingCreatedDocs.delete(k);
     }
+    for (const [k, v] of this._pendingMovedDocs.entries()) {
+      if (!v || v.expiresAt <= now) this._pendingMovedDocs.delete(k);
+    }
+  }
+
+  recordMovedDocs(docs = [], { toNotebookId = "", toParentHpath = "" } = {}, ttlMs = 12000) {
+    const cleanTargetHpath = String(toParentHpath || "").replace(/\/+$/, "");
+    const stamp = formatLocalSiYuanTimestamp();
+    const expiresAt = Date.now() + ttlMs;
+    for (const d of docs || []) {
+      if (!d?.id) continue;
+      const toBox = toNotebookId || d.box || "";
+      const leaf = getLeafHpathName(d);
+      const nextHpath = `${cleanTargetHpath}/${leaf}`;
+      const movedDoc = {
+        ...d,
+        box: toBox,
+        hpath: nextHpath,
+        updated: d.updated || stamp,
+        notebookName: this.getNotebookName(toBox),
+      };
+      this._pendingCreatedDocs.delete(d.id);
+      this._pendingMovedDocs.set(d.id, {
+        fromBox: d.box || "",
+        fromHpath: String(d.hpath || "").replace(/\/+$/, ""),
+        toBox,
+        toHpath: nextHpath,
+        doc: movedDoc,
+        expiresAt,
+      });
+    }
+  }
+
+  _reconcileMovedRow(row) {
+    if (!row || !this._pendingMovedDocs.size) return row;
+    const direct = this._pendingMovedDocs.get(row.id);
+    if (direct) {
+      const rowHpath = String(row.hpath || "").replace(/\/+$/, "");
+      if (row.box === direct.toBox && rowHpath === direct.toHpath) {
+        // SQLite has caught up! Retire pending move entry cleanly
+        this._pendingMovedDocs.delete(row.id);
+        return row;
+      }
+      return {
+        ...row,
+        box: direct.toBox,
+        hpath: direct.toHpath,
+        notebookName: this.getNotebookName(direct.toBox),
+      };
+    }
+    // Check if row is a descendant of a moved parent folder
+    const rowHpath = String(row.hpath || "").replace(/\/+$/, "");
+    for (const mv of this._pendingMovedDocs.values()) {
+      if (mv.fromHpath && (!mv.fromBox || row.box === mv.fromBox) && rowHpath.startsWith(`${mv.fromHpath}/`)) {
+        const suffix = rowHpath.slice(mv.fromHpath.length);
+        return {
+          ...row,
+          box: mv.toBox,
+          hpath: `${mv.toHpath}${suffix}`,
+          notebookName: this.getNotebookName(mv.toBox),
+        };
+      }
+    }
+    return row;
   }
 
   rememberCreatedDoc(doc, ttlMs = 12000) {
@@ -562,21 +678,28 @@ export class SiYuanBridge {
     const sql = `SELECT id, box, content, hpath, path, updated, ial FROM blocks WHERE type = 'd' ${whereBox} ${tombSql} ORDER BY updated DESC LIMIT ${Number(limit) || 16}`;
     const res = await this.post("/api/query/sql", { stmt: sql });
     const rows = (Array.isArray(res?.data) ? res.data : []).filter((r) => !this.isDocTombstoned(r));
-    const mapped = rows.map((r) => ({
-      id: r.id,
-      box: r.box,
-      content: r.content || r.hpath?.split("/").pop() || "未命名文档",
-      hpath: r.hpath || "",
-      path: r.path || "",
-      updated: r.updated || "",
-      ial: r.ial || "",
-      notebookName: this.getNotebookName(r.box),
-    }));
-    // Merge freshly created docs not yet flushed into SiYuan SQLite index (zero-flicker!)
-    // Retire any pending entry once SQLite has indexed that doc ID so renames/updates from SQLite always win
     this._pruneTombstones();
+    const mapped = rows
+      .map((r) => this._reconcileMovedRow({
+        id: r.id,
+        box: r.box,
+        content: r.content || r.hpath?.split("/").pop() || "未命名文档",
+        hpath: r.hpath || "",
+        path: r.path || "",
+        updated: r.updated || "",
+        ial: r.ial || "",
+        notebookName: this.getNotebookName(r.box),
+      }))
+      .filter((r) => !boxId || r.box === boxId);
+    // Merge freshly created or freshly moved docs not yet flushed into SiYuan SQLite index (zero-flicker!)
     const seenIds = new Set(mapped.map((m) => m.id));
     for (const id of seenIds) this._pendingCreatedDocs.delete(id);
+    for (const mv of this._pendingMovedDocs.values()) {
+      if (seenIds.has(mv.doc.id) || this.isDocTombstoned(mv.doc)) continue;
+      if (boxId && mv.toBox !== boxId) continue;
+      mapped.unshift({ ...mv.doc, notebookName: this.getNotebookName(mv.toBox) });
+      seenIds.add(mv.doc.id);
+    }
     for (const { doc } of this._pendingCreatedDocs.values()) {
       if (seenIds.has(doc.id) || this.isDocTombstoned(doc)) continue;
       if (boxId && doc.box !== boxId) continue;
@@ -600,22 +723,30 @@ export class SiYuanBridge {
     const sql = `SELECT id, box, content, hpath, path, updated, ial FROM blocks WHERE type = 'd' ${whereBox} ${whereQ} ${tombSql} ORDER BY updated DESC LIMIT ${Number(limit) || 100}`;
     const res = await this.post("/api/query/sql", { stmt: sql });
     const rows = (Array.isArray(res?.data) ? res.data : []).filter((r) => !this.isDocTombstoned(r));
-    const mapped = rows.map((r) => ({
-      id: r.id,
-      box: r.box,
-      content: r.content || r.hpath?.split("/").pop() || "未命名文档",
-      hpath: r.hpath || "",
-      path: r.path || "",
-      updated: r.updated || "",
-      ial: r.ial || "",
-      notebookName: this.getNotebookName(r.box),
-    }));
-    // Merge freshly created docs not yet flushed into SiYuan SQLite index (zero-flicker!)
-    // Retire any pending entry once SQLite has indexed that doc ID so renames/updates from SQLite always win
     this._pruneTombstones();
+    const mapped = rows
+      .map((r) => this._reconcileMovedRow({
+        id: r.id,
+        box: r.box,
+        content: r.content || r.hpath?.split("/").pop() || "未命名文档",
+        hpath: r.hpath || "",
+        path: r.path || "",
+        updated: r.updated || "",
+        ial: r.ial || "",
+        notebookName: this.getNotebookName(r.box),
+      }))
+      .filter((r) => !boxId || r.box === boxId);
+    // Merge freshly created or freshly moved docs not yet flushed into SiYuan SQLite index (zero-flicker!)
     const seenIds = new Set(mapped.map((m) => m.id));
     for (const id of seenIds) this._pendingCreatedDocs.delete(id);
     const lowerQ = q.toLowerCase();
+    for (const mv of this._pendingMovedDocs.values()) {
+      if (seenIds.has(mv.doc.id) || this.isDocTombstoned(mv.doc)) continue;
+      if (boxId && mv.toBox !== boxId) continue;
+      if (lowerQ && !`${mv.doc.content} ${mv.doc.hpath}`.toLowerCase().includes(lowerQ)) continue;
+      mapped.unshift({ ...mv.doc, notebookName: this.getNotebookName(mv.toBox) });
+      seenIds.add(mv.doc.id);
+    }
     for (const { doc } of this._pendingCreatedDocs.values()) {
       if (seenIds.has(doc.id) || this.isDocTombstoned(doc)) continue;
       if (boxId && doc.box !== boxId) continue;
@@ -670,7 +801,30 @@ export class SiYuanBridge {
 
     const recentMap = new Map();
     const seenRecentIds = new Set();
-    for (const r of (Array.isArray(recentRes?.data) ? recentRes.data : []).filter((row) => !this.isDocTombstoned(row))) {
+    const rawRecentRows = (Array.isArray(recentRes?.data) ? recentRes.data : []).filter((row) => !this.isDocTombstoned(row));
+    this._pruneTombstones();
+
+    // Detect stale cross-notebook moves still lingering in SQLite stats before re-indexing finishes
+    const sqlRowBoxById = new Map(rawRecentRows.map((r) => [r.id, r.box]));
+    for (const mv of this._pendingMovedDocs.values()) {
+      if (!mv.fromBox || !mv.toBox || mv.fromBox === mv.toBox) continue;
+      const sqlBox = sqlRowBoxById.get(mv.doc.id);
+      if (sqlBox === mv.toBox) {
+        // SQLite already reflects destination notebook — retire cleanly
+        this._pendingMovedDocs.delete(mv.doc.id);
+        continue;
+      }
+      // Adjust counts immediately while SQLite still holds the old notebook
+      const fromSt = statMap.get(mv.fromBox);
+      if (fromSt) fromSt.docCount = Math.max(0, fromSt.docCount - 1);
+      const toSt = statMap.get(mv.toBox) || { docCount: 0, lastUpdated: "" };
+      toSt.docCount += 1;
+      if (String(mv.doc.updated || "") > String(toSt.lastUpdated || "")) toSt.lastUpdated = mv.doc.updated || "";
+      statMap.set(mv.toBox, toSt);
+    }
+
+    for (const rawRow of rawRecentRows) {
+      const r = this._reconcileMovedRow(rawRow);
       seenRecentIds.add(r.id);
       const list = recentMap.get(r.box) || [];
       if (list.length < recentPerBox) {
@@ -685,8 +839,22 @@ export class SiYuanBridge {
       }
     }
 
+    // Ensure freshly moved docs not in recentRes still appear in destination notebook's preview list
+    for (const mv of this._pendingMovedDocs.values()) {
+      if (!mv.toBox || seenRecentIds.has(mv.doc.id) || this.isDocTombstoned(mv.doc)) continue;
+      const list = recentMap.get(mv.toBox) || [];
+      list.unshift({
+        id: mv.doc.id,
+        box: mv.toBox,
+        content: mv.doc.content || mv.doc.hpath?.split("/").pop() || "未命名文档",
+        hpath: mv.toHpath || "",
+        updated: mv.doc.updated || "",
+      });
+      recentMap.set(mv.toBox, list.slice(0, recentPerBox));
+      seenRecentIds.add(mv.doc.id);
+    }
+
     // Merge freshly created docs (e.g. brand-new Daily Notes / sub-books) before SiYuan's async SQLite index catches up
-    this._pruneTombstones();
     for (const { doc } of this._pendingCreatedDocs.values()) {
       if (!doc?.box || seenRecentIds.has(doc.id) || this.isDocTombstoned(doc)) continue;
       const st = statMap.get(doc.box) || { docCount: 0, lastUpdated: "" };
@@ -1090,7 +1258,7 @@ export class SiYuanBridge {
     return false;
   }
 
-  async moveDocsToTarget(docs = [], { toNotebookId = "", toParentDocId = "", toPath = "/" } = {}) {
+  async moveDocsToTarget(docs = [], { toNotebookId = "", toParentDocId = "", toParentHpath = "", toPath = "/" } = {}) {
     const validDocs = (docs || []).filter((d) => d && d.id && d.id !== toParentDocId);
     if (!validDocs.length || (!toNotebookId && !toParentDocId)) {
       return { ok: false, moved: 0, message: "缺少目标本子或待移动文档" };
@@ -1099,13 +1267,21 @@ export class SiYuanBridge {
     if (!this.isSiYuan) {
       const targetParent = toParentDocId ? this.mock.docs.find((d) => d.id === toParentDocId) : null;
       const targetBox = toNotebookId || targetParent?.box || validDocs[0].box;
-      const baseHpath = targetParent?.hpath ? targetParent.hpath.replace(/\/+$/, "") : "";
-      const movedSet = new Set(validDocs.map((d) => d.id));
-      for (const d of this.mock.docs) {
-        if (movedSet.has(d.id)) {
-          const leaf = String(d.hpath || `/${d.content || d.id}`).split("/").filter(Boolean).pop() || d.content;
-          d.box = targetBox;
-          d.hpath = `${baseHpath}/${leaf}`;
+      const baseHpath = (toParentHpath || targetParent?.hpath || "").replace(/\/+$/, "");
+      for (const moved of validDocs) {
+        const oldBox = moved.box;
+        const oldHpath = String(moved.hpath || "").replace(/\/+$/, "");
+        const leaf = getLeafHpathName(moved);
+        const newHpath = `${baseHpath}/${leaf}`;
+        for (const d of this.mock.docs) {
+          if (d.id === moved.id) {
+            d.box = targetBox;
+            d.hpath = newHpath;
+          } else if (oldHpath && d.box === oldBox && String(d.hpath || "").startsWith(`${oldHpath}/`)) {
+            const suffix = String(d.hpath).slice(oldHpath.length);
+            d.box = targetBox;
+            d.hpath = `${newHpath}${suffix}`;
+          }
         }
       }
       return { ok: true, moved: validDocs.length, message: `已移动 ${validDocs.length} 篇文档` };
@@ -1131,6 +1307,15 @@ export class SiYuanBridge {
     }
 
     if (res?.code === 0) {
+      let resolvedParentHpath = String(toParentHpath || "").replace(/\/+$/, "");
+      if (!resolvedParentHpath && toParentDocId) {
+        const q = await this.post("/api/query/sql", { stmt: `SELECT hpath FROM blocks WHERE id = '${escapeSql(toParentDocId)}' AND type = 'd' LIMIT 1` });
+        if (q?.data?.[0]?.hpath) resolvedParentHpath = String(q.data[0].hpath).replace(/\/+$/, "");
+      }
+      this.recordMovedDocs(validDocs, {
+        toNotebookId: toNotebookId || validDocs[0]?.box || "",
+        toParentHpath: resolvedParentHpath,
+      });
       return { ok: true, moved: validDocs.length, message: `已移动 ${validDocs.length} 篇文档 ✓` };
     }
     return { ok: false, moved: 0, message: `移动文档失败：${res?.msg || "未知错误"}` };

@@ -8,6 +8,7 @@ import { el } from "../utils/dom.js";
 import { ICONS } from "../utils/icons.js";
 import { todayISO } from "../utils/date.js";
 import { formatMoneyCompact } from "../utils/format.js";
+import { canDropDocsOnTarget } from "../siyuan-bridge.js";
 import { resolveNotebookPalette } from "./notebook-shelf.js";
 import { buildNotebookFolderTree } from "./notebook-workspace.js";
 
@@ -120,22 +121,56 @@ export class SidebarComponent {
     // Group 2: 知识与科研
     const g2 = el("div", { className: "ch-sb-group is-domain-research" });
     if (!collapsed) g2.appendChild(el("div", { className: "ch-sb-group-title", text: "知识与科研" }));
-    g2.appendChild(
-      makeNavBtn({
-        key: "notebooks",
-        label: "我的本子",
-        icon: "book",
-        badge: visibleNbs.length || "",
-        onClick: () => {
-          if (activeTab === "notebooks") {
-            this.notebooksExpanded = !this.notebooksExpanded;
-            this.render(container, this._lastArgs);
-          } else {
-            actions.openNotebookWorkspace(visibleNbs[0] || orderedNbs[0]);
-          }
-        },
-      })
-    );
+    const nbNavBtn = makeNavBtn({
+      key: "notebooks",
+      label: "我的本子",
+      icon: "book",
+      badge: visibleNbs.length || "",
+      onClick: () => {
+        if (activeTab === "notebooks") {
+          this.notebooksExpanded = !this.notebooksExpanded;
+          this.render(container, this._lastArgs);
+        } else {
+          actions.openNotebookWorkspace(visibleNbs[0] || orderedNbs[0]);
+        }
+      },
+    });
+    // Auto-expand sidebar notebooks list when user drags a document over "我的本子"
+    nbNavBtn.addEventListener("dragover", (e) => {
+      if (this.ctx.dragState?.docs?.length && !this.notebooksExpanded) {
+        e.preventDefault();
+        this.notebooksExpanded = true;
+        this.render(container, this._lastArgs);
+      }
+    });
+    g2.appendChild(nbNavBtn);
+
+    const bindSidebarDropTarget = (btn, target) => {
+      btn.addEventListener("dragover", (e) => {
+        const dragDocs = this.ctx.dragState?.docs;
+        if (!dragDocs?.length) return;
+        const check = canDropDocsOnTarget(dragDocs, target);
+        if (!check.allowed) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        btn.classList.add("is-drop-over");
+      });
+      btn.addEventListener("dragleave", (e) => {
+        if (btn.contains(e.relatedTarget)) return;
+        btn.classList.remove("is-drop-over");
+      });
+      btn.addEventListener("drop", async (e) => {
+        const dragDocs = this.ctx.dragState?.docs;
+        btn.classList.remove("is-drop-over");
+        if (!dragDocs?.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        actions.setDragState?.(null);
+        await actions.moveDocsByDrag?.(dragDocs, target);
+      });
+      return btn;
+    };
 
     // Inline Notebook Quick-Jump + Nested Active Folder Tree (when sidebar expanded)
     if (!collapsed && this.notebooksExpanded && visibleNbs.length) {
@@ -148,19 +183,26 @@ export class SidebarComponent {
         const pal = resolveNotebookPalette(nb, customMeta, idx);
         const isCurNb = activeTab === "notebooks" && activeNotebookId === nb.id;
 
-        nbSubList.appendChild(
-          el("button", {
-            className: `ch-sb-nb-row ${isCurNb ? "is-active" : ""}`,
-            type: "button",
-            title: `进入「${nb.name}」(${nb.docCount || 0} 篇)`,
-            style: { "--nb-spine": pal.spine, "--nb-cover": pal.cover },
-            onClick: () => actions.openNotebookWorkspace(nb, { hpath: "" }),
-          }, [
-            el("span", { className: "ch-sb-nb-dot" }),
-            el("span", { className: "ch-sb-nb-name", text: nb.name }),
-            el("span", { className: "ch-sb-nb-cnt", text: String(nb.docCount ?? 0) }),
-          ])
-        );
+        const nbRowBtn = el("button", {
+          className: `ch-sb-nb-row ${isCurNb ? "is-active" : ""}`,
+          type: "button",
+          dataset: { nbId: nb.id },
+          title: `进入「${nb.name}」(${nb.docCount || 0} 篇) · 支持拖放笔记归类`,
+          style: { "--nb-spine": pal.spine, "--nb-cover": pal.cover },
+          onClick: () => actions.openNotebookWorkspace(nb, { hpath: "" }),
+        }, [
+          el("span", { className: "ch-sb-nb-dot" }),
+          el("span", { className: "ch-sb-nb-name", text: nb.name }),
+          el("span", { className: "ch-sb-drop-pill", text: "移入" }),
+          el("span", { className: "ch-sb-nb-cnt", text: String(nb.docCount ?? 0) }),
+        ]);
+        bindSidebarDropTarget(nbRowBtn, {
+          toNotebookId: nb.id,
+          toParentDocId: "",
+          toParentHpath: "",
+          label: nb.name,
+        });
+        nbSubList.appendChild(nbRowBtn);
 
         // Nested subfolder tree right under active notebook!
         if (isCurNb && activeTree) {
@@ -173,19 +215,28 @@ export class SidebarComponent {
                 const isCurFolder = activeFolderHpath === node.hpath;
                 const isAnc = activeFolderHpath.startsWith(`${node.hpath}/`);
                 const childCnt = node.doc ? Math.max(0, node.totalDocs - 1) : node.totalDocs;
-                subWrap.appendChild(
-                  el("button", {
-                    className: `ch-sb-folder-row ${isCurFolder ? "is-current" : ""} ${isAnc ? "is-ancestor" : ""}`,
-                    type: "button",
-                    style: { paddingLeft: `${8 + depth * 12}px`, "--nb-spine": pal.spine },
-                    title: `${node.hpath}（${childCnt} 篇下级文档）`,
-                    onClick: () => actions.openNotebookWorkspace(nb, { hpath: node.hpath }),
-                  }, [
-                    el("span", { className: "ch-btn-icon-xs ch-sb-folder-ico", html: ICONS.folder }),
-                    el("span", { className: "ch-sb-folder-lbl", text: node.name }),
-                    el("span", { className: "ch-sb-nb-cnt", text: String(childCnt) }),
-                  ])
-                );
+                const folderBtn = el("button", {
+                  className: `ch-sb-folder-row ${isCurFolder ? "is-current" : ""} ${isAnc ? "is-ancestor" : ""}`,
+                  type: "button",
+                  dataset: { folderHpath: node.hpath },
+                  style: { paddingLeft: `${8 + depth * 12}px`, "--nb-spine": pal.spine },
+                  title: `${node.hpath}（${childCnt} 篇下级文档）· 支持拖放笔记归入`,
+                  onClick: () => actions.openNotebookWorkspace(nb, { hpath: node.hpath }),
+                }, [
+                  el("span", { className: "ch-btn-icon-xs ch-sb-folder-ico", html: ICONS.folder }),
+                  el("span", { className: "ch-sb-folder-lbl", text: node.name }),
+                  el("span", { className: "ch-sb-drop-pill", text: "移入" }),
+                  el("span", { className: "ch-sb-nb-cnt", text: String(childCnt) }),
+                ]);
+                if (node.doc?.id) {
+                  bindSidebarDropTarget(folderBtn, {
+                    toNotebookId: nb.id,
+                    toParentDocId: node.doc.id,
+                    toParentHpath: node.hpath,
+                    label: `${nb.name} / ${node.name}`,
+                  });
+                }
+                subWrap.appendChild(folderBtn);
                 const deeper = node.children.filter((c) => c.isFolder);
                 if (deeper.length && (isCurFolder || isAnc || depth < 1)) {
                   renderBranch(deeper, depth + 1);
